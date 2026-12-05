@@ -27,6 +27,12 @@ public partial class SimulatorView : UserControl
         InitializeComponent();
         _rsTimer.Tick += (_, _) => { _grid.Tick(); DrawRedstone(); };
         _entTimer.Tick += (_, _) => { EntTick(); };
+        // 运行中调整速度立即生效（原先仅在点击“自动运行”时读取一次）
+        RsSpeed.ValueChanged += (_, _) =>
+        {
+            if (_rsTimer.IsEnabled)
+                _rsTimer.Interval = TimeSpan.FromMilliseconds(600 / Math.Max(1, RsSpeed.Value));
+        };
         LoadExampleCircuit();
         DrawRedstone();
         DrawEntities();
@@ -47,14 +53,19 @@ public partial class SimulatorView : UserControl
         int x = (int)(p.X / Cell), y = (int)(p.Y / Cell);
         if (!_grid.In(x, y)) return;
         bool shift = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
+        bool erase = RsErase.IsChecked == true;
 
-        if (e.ChangedButton == MouseButton.Right)
+        if (e.ChangedButton == MouseButton.Right || erase)
         {
             _grid.Remove(x, y);
         }
         else if (shift && (e.OriginalSource is Shape))
         {
-            _grid.Interact(x, y);   // Shift+点击 与拉杆/按钮交互
+            var cur = _grid.Type[x, y];
+            if (cur == SimBlock.Lever || cur == SimBlock.Button)
+                _grid.Interact(x, y);   // Shift+点击 与拉杆/按钮交互
+            else if (cur is SimBlock.RepeaterEast or SimBlock.RepeaterWest or SimBlock.RepeaterSouth or SimBlock.RepeaterNorth)
+                _grid.Rotate(x, y);     // Shift+点击中继器旋转朝向
         }
         else
         {
@@ -73,7 +84,9 @@ public partial class SimulatorView : UserControl
         var p = e.GetPosition(RsCanvas);
         int x = (int)(p.X / Cell), y = (int)(p.Y / Cell);
         if (!_grid.In(x, y)) return;
-        if (e.RightButton == MouseButtonState.Pressed) _grid.Remove(x, y);
+        // 橡皮擦选中时左键拖动也可连续擦除
+        if (e.RightButton == MouseButtonState.Pressed || (RsErase.IsChecked == true && e.LeftButton == MouseButtonState.Pressed))
+            _grid.Remove(x, y);
         else if (_grid.Type[x, y] == SimBlock.Air) _grid.Place(x, y, SelectedBlock());
         DrawRedstone();
     }

@@ -273,6 +273,182 @@ public class BugfixRegressionTests
         Assert.False(g.OnState[3, 1]);
     }
 
+    [Fact]
+    public void Redstone_RepeaterOnlyEmitsTowardFront()
+    {
+        var g = new RedstoneGrid(5, 3);
+        g.Place(1, 1, SimBlock.Lever);
+        g.Place(2, 1, SimBlock.RepeaterEast);
+        g.Place(3, 1, SimBlock.Lamp);   // 中继器前方
+        g.Place(2, 0, SimBlock.Lamp);   // 中继器侧面
+        g.Interact(1, 1);
+        g.Tick();
+
+        Assert.True(g.OnState[3, 1]);
+        Assert.False(g.OnState[2, 0]);   // 旧实现全向输出，侧面灯也会亮
+    }
+
+    [Fact]
+    public void Redstone_TorchesDoNotPowerEachOther()
+    {
+        var g = new RedstoneGrid(2, 1);
+        g.Place(0, 0, SimBlock.Torch);
+        g.Place(1, 0, SimBlock.Torch);
+        g.Tick();
+
+        // 火把之间需要导线/中继器才能互相影响，直接相邻时都保持点亮
+        Assert.True(g.OnState[0, 0]);
+        Assert.True(g.OnState[1, 0]);
+    }
+
+    [Fact]
+    public void Redstone_WiresDoNotCoupleDiagonally()
+    {
+        var g = new RedstoneGrid(4, 4);
+        g.Place(0, 0, SimBlock.Lever);
+        g.Place(1, 0, SimBlock.Wire);
+        g.Place(2, 1, SimBlock.Wire);   // 与 (1,0) 斜对角
+        g.Place(3, 2, SimBlock.Lamp);
+        g.Interact(0, 0);
+        g.Tick();
+
+        Assert.Equal(0, g.Strength[2, 1]);
+        Assert.False(g.OnState[3, 2]);
+    }
+
+    [Fact]
+    public void Redstone_SolidBlockConductsPower()
+    {
+        var g = new RedstoneGrid(4, 1);
+        g.Place(0, 0, SimBlock.Lever);
+        g.Place(1, 0, SimBlock.SolidBlock);
+        g.Place(2, 0, SimBlock.Wire);
+        g.Place(3, 0, SimBlock.Lamp);
+        g.Interact(0, 0);
+        g.Tick();
+
+        Assert.Equal(15, g.Strength[1, 0]);
+        Assert.Equal(14, g.Strength[2, 0]);
+        Assert.True(g.OnState[3, 0]);
+    }
+
+    [Fact]
+    public void Redstone_TorchWithOwnWireStaysLit()
+    {
+        var g = new RedstoneGrid(2, 1);
+        g.Place(0, 0, SimBlock.Torch);
+        g.Place(1, 0, SimBlock.Wire);
+        g.Tick();
+        Assert.True(g.OnState[0, 0]);    // 自身输出不应把自己关掉
+        Assert.Equal(14, g.Strength[1, 0]);
+
+        g.Tick();
+        Assert.True(g.OnState[0, 0]);
+    }
+
+    [Fact]
+    public void Redstone_TorchInverterWorks()
+    {
+        var g = new RedstoneGrid(5, 1);
+        g.Place(0, 0, SimBlock.Lever);
+        g.Place(1, 0, SimBlock.Wire);
+        g.Place(2, 0, SimBlock.Torch);
+        g.Place(3, 0, SimBlock.Wire);
+        g.Place(4, 0, SimBlock.Lamp);
+
+        g.Tick();
+        Assert.True(g.OnState[4, 0]);    // 拉杆关闭 → 火把点亮 → 灯亮
+
+        g.Interact(0, 0);
+        g.Tick();
+        Assert.False(g.OnState[4, 0]);   // 拉杆开启 → 火把熄灭 → 灯灭
+    }
+
+    [Fact]
+    public void Redstone_TorchClockOscillates()
+    {
+        var g = new RedstoneGrid(5, 1);
+        g.Place(0, 0, SimBlock.Torch);
+        g.Place(1, 0, SimBlock.Wire);
+        g.Place(2, 0, SimBlock.Torch);
+        g.Place(3, 0, SimBlock.Wire);
+        g.Place(4, 0, SimBlock.Lamp);
+
+        g.Tick();
+        Assert.False(g.OnState[4, 0]);
+        Assert.False(g.OnState[0, 0]);
+        Assert.False(g.OnState[2, 0]);
+
+        g.Tick();
+        Assert.True(g.OnState[4, 0]);
+        Assert.True(g.OnState[0, 0]);
+
+        g.Tick();
+        Assert.False(g.OnState[4, 0]);   // 每 Tick 交替，旧实现恒为静止
+    }
+
+    [Fact]
+    public void Redstone_ButtonPulseLastsTenTicks()
+    {
+        var g = new RedstoneGrid(3, 1);
+        g.Place(0, 0, SimBlock.Button);
+        g.Place(1, 0, SimBlock.Lamp);
+        g.Interact(0, 0);
+
+        int onTicks = 0;
+        for (int i = 0; i < 15; i++) { g.Tick(); if (g.OnState[1, 0]) onTicks++; }
+        Assert.Equal(10, onTicks);       // 旧实现先减后采集，只有 9 Tick
+    }
+
+    [Fact]
+    public void Redstone_LargeGridPropagationIsNotTruncated()
+    {
+        var g = new RedstoneGrid(256, 3);
+        g.Place(255, 1, SimBlock.Lever);
+        for (int x = 254; x >= 200; x--) g.Place(x, 1, SimBlock.RepeaterWest);
+        g.Place(199, 1, SimBlock.Lamp);
+        g.Interact(255, 1);
+        g.Tick();
+
+        // 自东向西需跨 55 格；旧实现 32 次迭代上限会在 x=220 处截断
+        Assert.Equal(15, g.Strength[220, 1]);
+        Assert.True(g.OnState[199, 1]);
+    }
+
+    [Fact]
+    public void Redstone_RemoveClearsStrengthImmediately()
+    {
+        var g = new RedstoneGrid(3, 1);
+        g.Place(0, 0, SimBlock.Lever);
+        g.Place(1, 0, SimBlock.Wire);
+        g.Place(2, 0, SimBlock.Lamp);
+        g.Interact(0, 0);
+        Assert.Equal(14, g.Strength[1, 0]);
+
+        g.Remove(0, 0);
+        Assert.Equal(0, g.Strength[1, 0]);   // 旧实现残留到下一 Tick
+        Assert.False(g.OnState[2, 0]);
+    }
+
+    [Fact]
+    public void Redstone_RotateCyclesRepeaterFacing()
+    {
+        var g = new RedstoneGrid(3, 3);
+        g.Place(1, 1, SimBlock.RepeaterEast);
+
+        Assert.True(g.Rotate(1, 1));
+        Assert.Equal(SimBlock.RepeaterSouth, g.Type[1, 1]);
+        g.Rotate(1, 1);
+        Assert.Equal(SimBlock.RepeaterWest, g.Type[1, 1]);
+        g.Rotate(1, 1);
+        Assert.Equal(SimBlock.RepeaterNorth, g.Type[1, 1]);
+        g.Rotate(1, 1);
+        Assert.Equal(SimBlock.RepeaterEast, g.Type[1, 1]);
+
+        g.Place(0, 0, SimBlock.Wire);
+        Assert.False(g.Rotate(0, 0));
+    }
+
     private sealed class OneShot : IEnumerable<LogEntry>
     {
         private readonly List<LogEntry> _items;

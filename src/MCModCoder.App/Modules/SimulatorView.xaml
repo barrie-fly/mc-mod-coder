@@ -18,7 +18,7 @@
                         <RadioButton x:Name="RsLever" Content="拉杆（点击切换）" GroupName="rs" Margin="0,4,0,0"/>
                         <RadioButton x:Name="RsButton" Content="按钮（脉冲）" GroupName="rs" Margin="0,4,0,0"/>
                         <RadioButton x:Name="RsLamp" Content="红石灯" GroupName="rs" Margin="0,4,0,0"/>
-                        <RadioButton x:Name="RsRepeater" Content="中继器" GroupName="rs" Margin="0,4,0,0"/>
+                        <RadioButton x:Name="RsRepeater" Content="中继器（Shift+左键旋转）" GroupName="rs" Margin="0,4,0,0"/>
                         <RadioButton x:Name="RsSolid" Content="实心方块" GroupName="rs" Margin="0,4,0,0"/>
                         <RadioButton x:Name="RsErase" Content="橡皮擦" GroupName="rs" Margin="0,4,0,0"/>
 
@@ -35,7 +35,7 @@
                         <Slider x:Name="RsSpeed" Minimum="1" Maximum="20" Value="6" IsSnapToTickEnabled="True" TickFrequency="1"/>
                         <Button Content="载入示例：非门/时钟电路" Margin="0,10,0,0" Click="RsExample_Click"/>
                         <TextBlock Style="{StaticResource DimText}" Margin="0,10,0,0" TextWrapping="Wrap"
-                                   Text="左键放置 / Shift+左键与拉杆·按钮交互 / 右键擦除。信号强度 15 级衰减，火把反相，中继器整流。"/>
+                                   Text="左键放置 / Shift+左键与拉杆·按钮交互、旋转中继器 / 右键或橡皮擦擦除。信号强度 15 级衰减，火把反相，中继器定向整流，实心方块可充能传电。"/>
                     </StackPanel>
                 </Border>
                 <Border Grid.Column="1" Background="{DynamicResource DeepBgBrush}" BorderBrush="{DynamicResource BorderBrush}"
