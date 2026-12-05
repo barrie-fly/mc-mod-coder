@@ -183,6 +183,8 @@ public partial class RemoteView : UserControl
     private CancellationTokenSource? _searchCts;
     private int _offset;
     private bool _hasMore;
+    private bool _suppressPlatformEvent;   // 自动切源时避免 RadioButton 事件递归触发搜索
+    private bool _sourceFallback;          // 本次搜索是否因 CurseForge 403 自动切到 Modrinth
 
     // 详情状态
     private RemoteSearchHit? _selectedHit;
@@ -378,7 +380,7 @@ public partial class RemoteView : UserControl
 
     private void PlatformType_Changed(object sender, RoutedEventArgs e)
     {
-        if (!IsLoaded) return;
+        if (_suppressPlatformEvent || !IsLoaded) return;
         if (_resultVms.Count > 0) _ = DoSearchAsync(reset: true);
     }
 
@@ -392,6 +394,7 @@ public partial class RemoteView : UserControl
         _searchCts = cts;
         old?.Cancel();
 
+        _sourceFallback = false;
         try
         {
             AppContext.SetStatus(reset ? "正在搜索…" : "正在加载更多…");
@@ -409,7 +412,8 @@ public partial class RemoteView : UserControl
             foreach (var h in hits) _resultVms.Add(new SearchHitVm(h));
             BtnMore.IsEnabled = _hasMore;
             ResultEmptyText.Visibility = _resultVms.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            AppContext.SetStatus($"搜索完成，当前共 {_resultVms.Count} 条结果。");
+            AppContext.SetStatus($"搜索完成，当前共 {_resultVms.Count} 条结果。" +
+                                 (_sourceFallback ? "（CurseForge 不可用，已使用 Modrinth 源）" : ""));
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
@@ -425,21 +429,34 @@ public partial class RemoteView : UserControl
 
     private async Task<List<RemoteSearchHit>> SearchCoreAsync(int offset, int limit, CancellationToken ct)
     {
-        var platform = RbModrinth.IsChecked == true ? RemotePlatform.Modrinth : RemotePlatform.CurseForge;
+        var useCurse = RbCurse.IsChecked == true;
         var projectType = RbTypeMod.IsChecked == true ? "mod" : "modpack";
         var version = CmbVersion.SelectedIndex > 0 ? CmbVersion.SelectedItem as string : null;
         var loader = CmbLoader.SelectedIndex > 0 ? CmbLoader.SelectedItem as string : null;
-        var sort = CmbSort.SelectedIndex switch
-        {
-            1 => "downloads",
-            2 => platform == RemotePlatform.Modrinth ? "newest" : "updated",
-            _ => platform == RemotePlatform.Modrinth ? "relevance" : "popularity"
-        };
+        var sortIndex = CmbSort.SelectedIndex;
         var query = SearchBox.Text?.Trim() ?? "";
 
-        return platform == RemotePlatform.Modrinth
-            ? await ModrinthClient.SearchAsync(query, version, loader, projectType, sort, limit, offset, ct)
-            : await CurseForgeClient.SearchAsync(query, version, loader, projectType, sort, limit, offset, ct);
+        if (useCurse)
+        {
+            var cfSort = sortIndex switch { 1 => "downloads", 2 => "updated", _ => "popularity" };
+            try
+            {
+                return await CurseForgeClient.SearchAsync(query, version, loader, projectType, cfSort, limit, offset, ct);
+            }
+            catch (RemoteRequestException ex) when (ex.StatusCode is 401 or 403 && !ct.IsCancellationRequested)
+            {
+                // 社区公益镜像经常 403 / 限流。不要让搜索变成死路：自动切到 Modrinth 并完成本次搜索。
+                _sourceFallback = true;
+                _suppressPlatformEvent = true;
+                try { RbModrinth.IsChecked = true; }
+                finally { _suppressPlatformEvent = false; }
+                AppContext.SetStatus($"CurseForge 接口不可用（HTTP {ex.StatusCode}），已自动切换到 Modrinth；" +
+                                     "可用 CURSEFORGE_API_KEY 配置官方接口。");
+            }
+        }
+
+        var mrSort = sortIndex switch { 1 => "downloads", 2 => "newest", _ => "relevance" };
+        return await ModrinthClient.SearchAsync(query, version, loader, projectType, mrSort, limit, offset, ct);
     }
 
     // ---- 详情 ----

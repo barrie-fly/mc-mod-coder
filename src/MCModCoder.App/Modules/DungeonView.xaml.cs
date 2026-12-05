@@ -28,6 +28,9 @@ public partial class DungeonView : UserControl
     private Point _dragOffset;
     private bool _linkMode;               // 走廊连接模式（BtnLink 是 Button 无 IsChecked，用字段代替）
     private double _scale = 1.0;
+    private double _offsetX;              // 世界坐标 → 画布坐标的平移（房间可能落在负坐标）
+    private double _offsetY;
+    private const double CanvasPadding = 36;
 
     private static readonly Dictionary<string, Color> KindColors = new()
     {
@@ -49,10 +52,38 @@ public partial class DungeonView : UserControl
     // ================= 渲染 =================
     private void RefreshAll()
     {
+        FitToCanvas();
         Redraw();
         RoomList.ItemsSource = new ObservableCollection<DungeonRoomVm>(
             _graph.Rooms.Select(r => new DungeonRoomVm { Room = r }));
         DunInfoText.Text = $"房间 {_graph.Rooms.Count} · 走廊 {_graph.Corridors.Count} · 模式：{(_graph.Rules.Mode == "fixed" ? "固定" : "随机")}";
+    }
+
+    /// <summary>
+    /// 把房间包围盒等比缩放并居中到画布。生成器从 (0,0) 向四个方向游走，
+    /// 房间坐标常为负数；Canvas 原点在左上角，不做变换会有一半地牢被裁掉。
+    /// </summary>
+    private void FitToCanvas()
+    {
+        if (_graph.Rooms.Count == 0)
+        {
+            _scale = 1.0;
+            _offsetX = _offsetY = CanvasPadding;
+            return;
+        }
+
+        double minX = _graph.Rooms.Min(r => r.X - r.W / 2.0);
+        double maxX = _graph.Rooms.Max(r => r.X + r.W / 2.0);
+        double minY = _graph.Rooms.Min(r => r.Y - r.H / 2.0);
+        double maxY = _graph.Rooms.Max(r => r.Y + r.H / 2.0);
+        double spanX = Math.Max(1, maxX - minX);
+        double spanY = Math.Max(1, maxY - minY);
+        double availW = Math.Max(120, DungeonCanvas.Width - 2 * CanvasPadding);
+        double availH = Math.Max(120, DungeonCanvas.Height - 2 * CanvasPadding);
+
+        _scale = Math.Clamp(Math.Min(availW / spanX, availH / spanY), 0.35, 2.5);
+        _offsetX = CanvasPadding + (availW - spanX * _scale) / 2 - minX * _scale;
+        _offsetY = CanvasPadding + (availH - spanY * _scale) / 2 - minY * _scale;
     }
 
     private void Redraw()
@@ -73,8 +104,8 @@ public partial class DungeonView : UserControl
             if (a == null || b == null) continue;
             var line = new Line
             {
-                X1 = a.X * _scale, Y1 = a.Y * _scale,
-                X2 = b.X * _scale, Y2 = b.Y * _scale,
+                X1 = a.X * _scale + _offsetX, Y1 = a.Y * _scale + _offsetY,
+                X2 = b.X * _scale + _offsetX, Y2 = b.Y * _scale + _offsetY,
                 Stroke = new SolidColorBrush(Color.FromRgb(0x6B, 0x70, 0x7A)),
                 StrokeThickness = Math.Max(1.5, c.Width * _scale),
                 StrokeDashArray = c.Style == "L-shaped" ? new DoubleCollection { 3, 2 } : null,
@@ -98,8 +129,8 @@ public partial class DungeonView : UserControl
                 RadiusX = 3, RadiusY = 3,
                 Tag = room
             };
-            Canvas.SetLeft(rect, (room.X - room.W / 2.0) * _scale);
-            Canvas.SetTop(rect, (room.Y - room.H / 2.0) * _scale);
+            Canvas.SetLeft(rect, (room.X - room.W / 2.0) * _scale + _offsetX);
+            Canvas.SetTop(rect, (room.Y - room.H / 2.0) * _scale + _offsetY);
             ToolTipService.SetToolTip(rect, $"{room.CnKind} · {room.W}×{room.H} · 材质 {room.Material}");
             DungeonCanvas.Children.Add(rect);
 
@@ -109,8 +140,8 @@ public partial class DungeonView : UserControl
                 Foreground = new SolidColorBrush(color),
                 FontSize = 11 * Math.Max(0.6, _scale)
             };
-            Canvas.SetLeft(label, (room.X - room.W / 2.0) * _scale + 4);
-            Canvas.SetTop(label, (room.Y - room.H / 2.0) * _scale + 4);
+            Canvas.SetLeft(label, (room.X - room.W / 2.0) * _scale + _offsetX + 4);
+            Canvas.SetTop(label, (room.Y - room.H / 2.0) * _scale + _offsetY + 4);
             DungeonCanvas.Children.Add(label);
         }
     }
@@ -155,7 +186,8 @@ public partial class DungeonView : UserControl
     {
         foreach (var room in _graph.Rooms)
         {
-            double x = (room.X - room.W / 2.0) * _scale, y = (room.Y - room.H / 2.0) * _scale;
+            double x = (room.X - room.W / 2.0) * _scale + _offsetX;
+            double y = (room.Y - room.H / 2.0) * _scale + _offsetY;
             if (p.X >= x && p.X <= x + room.W * _scale && p.Y >= y && p.Y <= y + room.H * _scale)
                 return room;
         }
@@ -191,7 +223,7 @@ public partial class DungeonView : UserControl
         if (hit == null) return;
         _selected = hit;
         _dragging = true;
-        _dragOffset = new Point(hit.X - p.X / _scale, hit.Y - p.Y / _scale);
+        _dragOffset = new Point(hit.X - (p.X - _offsetX) / _scale, hit.Y - (p.Y - _offsetY) / _scale);
         DungeonCanvas.CaptureMouse();
         Redraw();
         RoomList.ItemsSource = new ObservableCollection<DungeonRoomVm>(_graph.Rooms.Select(r => new DungeonRoomVm { Room = r }));
@@ -201,8 +233,8 @@ public partial class DungeonView : UserControl
     {
         if (!_dragging || _selected == null) return;
         var p = e.GetPosition(DungeonCanvas);
-        _selected.X = (int)((p.X / _scale) + _dragOffset.X);
-        _selected.Y = (int)((p.Y / _scale) + _dragOffset.Y);
+        _selected.X = (int)((p.X - _offsetX) / _scale + _dragOffset.X);
+        _selected.Y = (int)((p.Y - _offsetY) / _scale + _dragOffset.Y);
         Redraw();
     }
 
@@ -216,10 +248,15 @@ public partial class DungeonView : UserControl
     private void AddRoom_Click(object sender, RoutedEventArgs e)
     {
         var rng = new Random();
+        // 新房间落在当前可见的世界坐标范围内（画布可见区 → 世界坐标的反变换）
+        int x0 = (int)Math.Floor((CanvasPadding - _offsetX) / _scale);
+        int x1 = (int)Math.Ceiling((DungeonCanvas.Width - CanvasPadding - _offsetX) / _scale);
+        int y0 = (int)Math.Floor((CanvasPadding - _offsetY) / _scale);
+        int y1 = (int)Math.Ceiling((DungeonCanvas.Height - CanvasPadding - _offsetY) / _scale);
         var room = new DungeonRoom
         {
-            X = rng.Next(60, (int)(DungeonCanvas.Width / _scale) - 60),
-            Y = rng.Next(60, (int)(DungeonCanvas.Height / _scale) - 60),
+            X = rng.Next(Math.Min(x0, x1), Math.Max(x0, x1)),
+            Y = rng.Next(Math.Min(y0, y1), Math.Max(y0, y1)),
             W = _graph.Rules.MinRoomSize, H = _graph.Rules.MinRoomSize,
             Material = _graph.Rules.WallMaterial
         };

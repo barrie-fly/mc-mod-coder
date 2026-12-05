@@ -1,3 +1,5 @@
+using System.IO;
+using System.Linq;
 using System.Text.Json;
 
 namespace MCModCoder.Core.Remote;
@@ -5,8 +7,25 @@ namespace MCModCoder.Core.Remote;
 /// <summary>CurseForge API 客户端（未配置 ApiKey 时走社区公益镜像 api.curse.tools，官方路由一致）</summary>
 public static class CurseForgeClient
 {
-    /// <summary>官方 API Key（为空时使用社区镜像，配置后才请求官方接口）</summary>
+    /// <summary>
+    /// 官方 API Key（为空时使用社区镜像，配置后才请求官方接口）。
+    /// 免改代码配置：环境变量 CURSEFORGE_API_KEY，或 %APPDATA%\MCModCoder\curseforge-api-key.txt
+    /// </summary>
     public static string? ApiKey { get; set; }
+
+    static CurseForgeClient()
+    {
+        var key = Environment.GetEnvironmentVariable("CURSEFORGE_API_KEY");
+        if (string.IsNullOrWhiteSpace(key))
+        {
+            var file = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "MCModCoder", "curseforge-api-key.txt");
+            if (File.Exists(file))
+                key = File.ReadAllLines(file).Select(l => l.Trim())
+                          .FirstOrDefault(l => l.Length > 0 && !l.StartsWith('#'));
+        }
+        if (!string.IsNullOrWhiteSpace(key)) ApiKey = key.Trim();
+    }
 
     public static string BaseUrl => string.IsNullOrEmpty(ApiKey)
         ? "https://api.curse.tools/v1/cf"
@@ -32,7 +51,8 @@ public static class CurseForgeClient
         {
             throw new RemoteRequestException(
                 "CurseForge 接口拒绝访问（HTTP " + ex.StatusCode + "）：社区镜像可能暂不可用。" +
-                "可设置 CurseForgeClient.ApiKey 为官方 API Key（console.curseforge.com 申请）以切换官方接口；Modrinth 源不受影响。",
+                "可设置环境变量 CURSEFORGE_API_KEY（或在 %APPDATA%\\MCModCoder\\curseforge-api-key.txt 写入官方 Key）" +
+                "切换官方接口；搜索页会自动退回 Modrinth 源。",
                 ex.StatusCode);
         }
     }

@@ -47,12 +47,18 @@
                                 <RadioButton x:Name="shapeRing" Content="环形" Tag="ring" GroupName="pshape" Margin="6,0,0,0"
                                              Checked="P_Changed" Style="{StaticResource TabRadio}" FontSize="12"/>
                             </StackPanel>
-                            <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                            <DockPanel Margin="0,10,0,0">
                                 <TextBlock Text="起始色" Style="{StaticResource DimText}" VerticalAlignment="Center"/>
+                                <Button x:Name="BtnCFrom" DockPanel.Dock="Right" Width="30" Height="24"
+                                        Margin="6,0,0,0" Click="PickFrom_Click" ToolTip="打开取色器"/>
                                 <TextBox x:Name="CFrom" Width="76" Margin="8,0,0,0" Text="#FFE066" TextChanged="P_Changed"/>
-                                <TextBlock Text="结束色" Style="{StaticResource DimText}" Margin="12,0,0,0" VerticalAlignment="Center"/>
+                            </DockPanel>
+                            <DockPanel Margin="0,6,0,0">
+                                <TextBlock Text="结束色" Style="{StaticResource DimText}" VerticalAlignment="Center"/>
+                                <Button x:Name="BtnCTo" DockPanel.Dock="Right" Width="30" Height="24"
+                                        Margin="6,0,0,0" Click="PickTo_Click" ToolTip="打开取色器"/>
                                 <TextBox x:Name="CTo" Width="76" Margin="8,0,0,0" Text="#FF5722" TextChanged="P_Changed"/>
-                            </StackPanel>
+                            </DockPanel>
                             <TextBlock Text="起始尺寸（px）" Style="{StaticResource DimText}" Margin="0,8,0,2"/>
                             <Slider x:Name="SzA" Minimum="1" Maximum="24" Value="4" ValueChanged="P_Changed"/>
                             <TextBlock Text="结束尺寸（px）" Style="{StaticResource DimText}" Margin="0,6,0,2"/>

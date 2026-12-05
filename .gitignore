@@ -15,3 +15,6 @@ publish/
 # 临时文件
 *.tmp
 *.log
+
+# UI 冒烟测试输出（--smoke-ui 生成）
+ui-smoke-result.txt

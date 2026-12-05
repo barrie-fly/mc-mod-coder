@@ -399,7 +399,48 @@ public partial class RenderView : UserControl
         AnimPanel.Visibility = TabAnim.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void P_Changed(object sender, RoutedEventArgs e) => CollectParticle();
+    private void P_Changed(object sender, RoutedEventArgs e)
+    {
+        CollectParticle();
+        UpdateColorSwatches();
+    }
+
+    private void UpdateColorSwatches()
+    {
+        if (BtnCFrom == null || BtnCTo == null) return;
+        BtnCFrom.Background = SwatchBrush(_pcfg.ColorFrom);
+        BtnCTo.Background = SwatchBrush(_pcfg.ColorTo);
+    }
+
+    private static Brush SwatchBrush(string hex)
+    {
+        if (!ColorUtil.TryParseHex(hex, out var c))
+            return new SolidColorBrush(Color.FromRgb(0x55, 0x55, 0x55));
+        var brush = new SolidColorBrush(Color.FromRgb(c.R, c.G, c.B));
+        brush.Freeze();
+        return brush;
+    }
+
+    private void PickFrom_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new ColorPickerDialog(_pcfg.ColorFrom) { Owner = Window.GetWindow(this) };
+        if (dlg.ShowDialog() == true)
+        {
+            CFrom.Text = dlg.SelectedHex;
+            CollectParticle();
+        }
+    }
+
+    private void PickTo_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new ColorPickerDialog(_pcfg.ColorTo) { Owner = Window.GetWindow(this) };
+        if (dlg.ShowDialog() == true)
+        {
+            CTo.Text = dlg.SelectedHex;
+            CollectParticle();
+        }
+    }
+
     private void M_Changed(object sender, RoutedEventArgs e) { CollectMaterial(); UpdateSphere(); }
     private void A_Changed(object sender, RoutedEventArgs e) => CollectAnim();
 

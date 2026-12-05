@@ -85,7 +85,8 @@
                     <TextBlock Text="矿物分布设置" FontWeight="SemiBold"/>
                     <TextBlock Style="{StaticResource DimText}" Margin="0,4,0,6" Text="每区块矿脉数 / 大小 / Y 范围"/>
                 </StackPanel>
-                <DataGrid x:Name="OreGrid" ItemsSource="{Binding}" Height="330">
+                <DataGrid x:Name="OreGrid" DockPanel.Dock="Top" ItemsSource="{Binding}" Height="330"
+                          HorizontalScrollBarVisibility="Auto">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="矿物" Binding="{Binding CnName}" Width="72" IsReadOnly="True"/>
                         <DataGridTextColumn Header="矿脉数" Binding="{Binding VeinsPerChunk}" Width="52"/>
@@ -99,6 +100,9 @@
                     <TextBlock Style="{StaticResource DimText}" Margin="0,6,0,0" TextWrapping="Wrap"
                                Text="导出格式包含 heightmap.png（灰度高度图）与 world.json（群系/矿物/参数），可被数据生成器或自定义 WorldGen 读取。"/>
                 </StackPanel>
+                <!-- DockPanel 的最后一个子元素才会占满剩余宽度；少了这个填充元素，
+                     上面 Dock="Bottom" 的 StackPanel 会被 DataGrid 挤成单字竖排。 -->
+                <Grid/>
             </DockPanel>
         </Border>
     </Grid>
