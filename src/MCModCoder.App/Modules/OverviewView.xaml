@@ -47,6 +47,11 @@
                                Text="像素级纹理绘制、图层管理、手持/放置预览、资源包自动生成。"/>
                 </StackPanel></Border>
                 <Border Style="{StaticResource CardBorder}"><StackPanel>
+                    <TextBlock Text="🤖 AI 图像生成" FontWeight="SemiBold" FontSize="14"/>
+                    <TextBlock Foreground="{DynamicResource TextDimBrush}" TextWrapping="Wrap"
+                               Text="外接 OpenAI 兼容 / SD WebUI，文字出图、像素风格约束、输出审计与一键导入纹理库。"/>
+                </StackPanel></Border>
+                <Border Style="{StaticResource CardBorder}"><StackPanel>
                     <TextBlock Text="⚗️ 配方设置" FontWeight="SemiBold" FontSize="14"/>
                     <TextBlock Foreground="{DynamicResource TextDimBrush}" TextWrapping="Wrap"
                                Text="拖拽式配方编辑，支持合成/熔炉/酿造/切石/锻造，JSON 双向兼容。"/>

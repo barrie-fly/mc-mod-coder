@@ -282,7 +282,6 @@ public partial class RecipeEditorView : UserControl
     // ---- 槽位系统 ----
     private readonly Dictionary<(int row, int col), string> _shapedSlots = new();
     private readonly List<string?> _shapelessSlots = new(Enumerable.Repeat<string?>(null, 9));
-    private Border? _pendingSlotTarget;
 
     private Grid BuildSlotGrid(int rows, int cols, RecipeDefinition r, bool shaped)
     {

@@ -275,6 +275,7 @@
                             <Rectangle Tag="sep" Width="1" Height="22" Margin="10,8" VerticalAlignment="Center"
                                        Fill="{DynamicResource BorderBrush}" Visibility="Collapsed"/>
                             <RadioButton x:Name="NavPixel"     Content="🎨  物品图像设计" Style="{StaticResource NavButton}" GroupName="nav"/>
+                            <RadioButton x:Name="NavAi"        Content="🤖  AI 图像生成" Style="{StaticResource NavButton}" GroupName="nav"/>
                             <RadioButton x:Name="NavRecipe"    Content="⚗️  配方设置"   Style="{StaticResource NavButton}" GroupName="nav"/>
                             <RadioButton x:Name="NavStructure" Content="🧱  多方块结构设计" Style="{StaticResource NavButton}" GroupName="nav"/>
                             <RadioButton x:Name="NavMap"       Content="🗺️  地图编辑"   Style="{StaticResource NavButton}" GroupName="nav"/>

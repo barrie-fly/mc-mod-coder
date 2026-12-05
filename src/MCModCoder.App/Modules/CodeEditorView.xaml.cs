@@ -267,14 +267,14 @@ public class ExampleEvents {
         }
 
         Editor.BeginChange();
-        var tp = doc.ContentStart;
+        TextPointer? tp = doc.ContentStart;
         int cur = 0;
         foreach (var (start, len, brush) in tokens)
         {
             // 推进到 token 起点
             while (cur < start)
             {
-                var next = tp.GetNextInsertionPosition(LogicalDirection.Forward);
+                var next = tp?.GetNextInsertionPosition(LogicalDirection.Forward);
                 if (next == null) break;
                 tp = next; cur++;
             }
@@ -283,7 +283,7 @@ public class ExampleEvents {
             int end = Math.Min(norm.Length, start + len);
             while (cur < end)
             {
-                var next = tp.GetNextInsertionPosition(LogicalDirection.Forward);
+                var next = tp?.GetNextInsertionPosition(LogicalDirection.Forward);
                 if (next == null) break;
                 tp = next; cur++;
             }

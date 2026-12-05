@@ -354,7 +354,11 @@ try {
         }
 
         New-ZipPackage $ScDir (Join-Path $OutputDir "MCModCoder-$Version-$Runtime-selfcontained.zip") "自包含版"
-        New-ZipPackage $FdDir (Join-Path $OutputDir "MCModCoder-$Version-$Runtime.zip") "框架依赖版"
+        if (Test-Path $FdDir) {
+            New-ZipPackage $FdDir (Join-Path $OutputDir "MCModCoder-$Version-$Runtime.zip") "框架依赖版"
+        } else {
+            Write-Log "未构建框架依赖版，跳过对应 zip。" "Warn"
+        }
     } else {
         Write-Log "已跳过 zip 封包（-SkipZip）" "Warn"
     }

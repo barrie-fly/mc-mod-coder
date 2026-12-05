@@ -511,7 +511,6 @@ public partial class PixelEditorView : UserControl
         if (_composite == null) return;
         var src = _composite;
         double cx = PreviewCanvas.ActualWidth > 0 ? PreviewCanvas.ActualWidth / 2 : 200;
-        double cy = 66;
 
         if (PrevHand.IsChecked == true)
         {

@@ -372,7 +372,9 @@ public partial class TestView : UserControl
             .Select(en => new LogLineVm
             {
                 Line = $"[{en.Time}] [{en.Level}] {en.Message}",
-                Brush = en.IsError ? FindResource("RedBrush") as Brush : en.IsWarn ? FindResource("YellowBrush") as Brush : Brushes.LightGray
+                Brush = en.IsError ? FindResource("RedBrush") as Brush ?? Brushes.Red
+                      : en.IsWarn ? FindResource("YellowBrush") as Brush ?? Brushes.Goldenrod
+                      : Brushes.LightGray
             }).ToList();
         LogList.ItemsSource = new ObservableCollection<LogLineVm>(vms);
         LogCountText.Text = $"显示 {vms.Count} / {_entries.Count} 行";
@@ -385,7 +387,7 @@ public partial class TestView : UserControl
     }
 
     // ================= 性能监控 =================
-    private void RefreshProcs_Click(object sender, RoutedEventArgs e)
+    private void RefreshProcs_Click(object? sender, RoutedEventArgs e)
     {
         var cur = ProcessCombo?.SelectedItem as string;
         ProcessCombo?.Items.Clear();

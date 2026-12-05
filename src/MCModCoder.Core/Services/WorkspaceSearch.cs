@@ -29,6 +29,7 @@ public static class WorkspaceSearch
     {
         ("overview",  "项目总览",       new[] { "首页", "总览", "最近项目", "home" }),
         ("pixel",     "物品图像设计",   new[] { "像素", "画布", "纹理", "贴图", "图层", "texture", "paint", "item" }),
+        ("ai",        "AI 图像生成",    new[] { "ai", "生成", "绘图", "文生图", "dall-e", "sd", "图像", "image" }),
         ("recipe",    "配方设置",       new[] { "合成", "熔炉", "高炉", "烟熏", "锻造", "配方", "recipe", "crafting" }),
         ("structure", "多方块结构设计", new[] { "结构", "体素", "放置指令", "structure", "3d" }),
         ("map",       "地图编辑",       new[] { "地形", "群系", "矿物", "高度图", "map", "terrain", "worldgen" }),

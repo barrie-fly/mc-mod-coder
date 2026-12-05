@@ -29,12 +29,22 @@ public partial class DevEnvView : UserControl
 
     /// <summary>模组 ID 跟随项目名（用户未手改时）</summary>
     private bool _modIdTouched;
+    /// <summary>程序化同步 Mod ID 期间抑制 TextChanged，避免误判为用户手改</summary>
+    private bool _syncingModId;
+
     private void SyncModId()
     {
         if (_modIdTouched || WizName == null) return;
+        _syncingModId = true;
         WizModId.Text = WizName.Text.ToLowerInvariant().Replace(" ", "_");
+        _syncingModId = false;
         if (string.IsNullOrEmpty(WizPackage.Text) || WizPackage.Text.StartsWith("com.example."))
             WizPackage.Text = "com.example." + WizModId.Text;
+    }
+
+    private void WizModId_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (!_syncingModId) _modIdTouched = true;
     }
 
     public void ShowWizardTab()

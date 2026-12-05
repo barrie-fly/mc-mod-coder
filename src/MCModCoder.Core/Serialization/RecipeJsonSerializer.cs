@@ -7,7 +7,13 @@ namespace MCModCoder.Core.Serialization;
 /// <summary>配方 ↔ Minecraft 数据包 JSON 双向序列化</summary>
 public static class RecipeJsonSerializer
 {
-    private static readonly JsonSerializerOptions Indent = new() { WriteIndented = true };
+    // JsonNode.ToJsonString 在 .NET 8 要求 options 显式提供 TypeInfoResolver，
+    // 否则首次使用后 options 被标记只读会抛 InvalidOperationException（导致配方导出崩溃）。
+    private static readonly JsonSerializerOptions Indent = new()
+    {
+        WriteIndented = true,
+        TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver(),
+    };
 
     /// <summary>导出为 Minecraft 数据包格式 JSON</summary>
     public static string ToDatapackJson(RecipeDefinition r)

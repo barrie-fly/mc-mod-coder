@@ -6,11 +6,11 @@
 
 > 像素级纹理设计 → 可视化配方编辑 → 3D 多方块结构 → 代码编写 → 一键构建 → 游戏内测试
 
-支持 **Forge / Fabric / NeoForge**，覆盖 Minecraft **1.12.2 ~ 1.20.6** 共 7 个版本。内置地图编辑、地牢生成、红石/实体模拟、光影与粒子特效编辑等可视化工具，让不熟悉 Gradle 与 JSON 的创作者也能产出规范的资源包、数据包与整合包。
+支持 **Forge / Fabric / NeoForge**,覆盖 Minecraft **1.7.10 ~ 26.3** 全部可模组化版本。内置地图编辑、地牢生成、红石/实体模拟、光影与粒子特效编辑等可视化工具，让不熟悉 Gradle 与 JSON 的创作者也能产出规范的资源包、数据包与整合包。
 
 ## ✨ 功能特性
 
-应用共提供 **14 个功能模块**（另有「项目总览」首页），按五组组织：
+应用共提供 **13 个功能模块**（另有「项目总览」首页），按五组组织：
 
 | 分组 | 模块 | 亮点 |
 |------|------|------|
@@ -32,10 +32,13 @@
 
 | MC 版本 | 加载器 | Java |
 |---------|--------|------|
-| 1.12.2 | Forge、Rift | 8 |
-| 1.16.5 ~ 1.19.4 | Forge、Fabric | 8 / 17 |
-| 1.20.1 / 1.20.4 | Forge、Fabric、NeoForge | 17 |
-| 1.20.6 | NeoForge、Fabric | 21 |
+| 1.7.10 ~ 1.12.2 | Forge、Rift（1.12.2） | 8 |
+| 1.13.2 ~ 1.16.5 | Forge、Fabric（1.14.4+） | 8 |
+| 1.17.1 ~ 1.20.4 | Forge、Fabric、NeoForge（1.20.1+） | 16 / 17 |
+| 1.20.5 ~ 1.21.11 | Fabric、NeoForge（1.21.1 另有 Forge） | 21 |
+| 26.1 ~ 26.3 | Fabric、NeoForge | 25 |
+
+完整版本、加载器与推荐构建版本见 [McVersions.cs](src/MCModCoder.Core/Models/McVersions.cs)。
 
 ## 🏗️ 项目结构
 
@@ -45,7 +48,9 @@ mc-mod-coder/
 ├── src/
 │   ├── MCModCoder.Core/           # 领域类库：模型、序列化、校验、服务、模拟器
 │   │                              # （net8.0，零 NuGet 依赖、零 UI 依赖，可独立复用）
-│   └── MCModCoder.App/            # WPF 宿主（net8.0-windows）：主窗口、14 个模块视图、AppContext
+│   └── MCModCoder.App/            # WPF 宿主（net8.0-windows）：主窗口、13 个模块视图、AppContext
+├── tests/
+│   └── MCModCoder.Core.Tests/     # xUnit 单元测试（配方/结构/模拟/日志/AI/脚手架/版本矩阵）
 ├── docs/
 │   ├── 用户手册.md                # 全部模块的详细操作指南与 FAQ
 │   ├── 教程.md                    # 新手六篇教程（画纹理→配配方→搭结构→写代码→构建→测试发布）
@@ -87,6 +92,14 @@ D:\dotnet\dotnet.exe build MCModCoder.sln
 $env:DOTNET_ROOT = "D:\dotnet"
 & "src\MCModCoder.App\bin\Debug\net8.0-windows\MCModCoder.exe"
 ```
+
+启动参数（供启动器、快捷方式直接打开项目）：
+
+```powershell
+& "...\MCModCoder.exe" --project "D:\mods\RubyMod\RubyMod.mcmproj.json"
+```
+
+`--project` 也接受项目目录，会自动查找其中的 `*.mcmproj.json`；同时支持 `--project=<路径>` 与 `-p <路径>`。
 
 ### 方式二：一键打包发布（产出可分发的 zip）
 
@@ -184,7 +197,8 @@ resourcepack/
 ### 提交变更前请检查
 
 - [ ] `dotnet build MCModCoder.sln` 无警告无错误；
-- [ ] 涉及 Core 的改动：启动应用，在 **「测试工具」→「▶ 运行内置测试套件」** 跑一遍回归（覆盖配方序列化、校验器、结构变换、红石模拟、日志解析等）；
+- [ ] `dotnet test MCModCoder.sln` 全部通过（覆盖配方序列化、校验器、结构变换、红石模拟、日志解析、AI 审计与脚手架生成）；
+- [ ] 涉及 Core 的改动：启动应用，在 **「测试工具」→「▶ 运行内置测试套件」** 再跑一遍界面内回归；
 - [ ] UI 改动已在实际界面验证，按钮文案与 [docs/用户手册.md](docs/用户手册.md) 保持一致（如有出入请同步更新文档）；
 - [ ] 新增 JSON 数据格式时，在 [docs/API文档.md](docs/API文档.md) §5 补充格式说明。
 

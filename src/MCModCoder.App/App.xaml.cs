@@ -26,6 +26,18 @@ public partial class App : Application
             return;
         }
 
+        // 深链启动：MCModCoder.exe --project "D:\mods\RubyMod\RubyMod.mcmproj.json"
+        // 也接受目录路径（自动查找其中的 *.mcmproj.json）。窗口由 StartupUri 创建，
+        // 因此延迟到消息循环空闲时再打开项目，确保 MainWindow 已就绪。
+        var projectArg = FindProjectArgument(e.Args);
+        if (projectArg is not null)
+        {
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (MainWindow is MainWindow window) window.OpenProjectFromPath(projectArg);
+            }), DispatcherPriority.ApplicationIdle);
+        }
+
         // 全局异常兜底：未处理异常记录完整异常链并弹出根因提示，恢复运行而不是崩溃退出
         DispatcherUnhandledException += (_, args) =>
         {
@@ -66,6 +78,25 @@ public partial class App : Application
             }
             catch { /* 兜底处理本身不能再抛异常 */ }
         };
+    }
+
+    /// <summary>解析 --project &lt;path&gt; / --project=&lt;path&gt; / -p &lt;path&gt; 启动参数。</summary>
+    private static string? FindProjectArgument(string[] args)
+    {
+        for (var i = 0; i < args.Length; i++)
+        {
+            var a = args[i];
+            if ((a.Equals("--project", StringComparison.OrdinalIgnoreCase) ||
+                 a.Equals("-p", StringComparison.OrdinalIgnoreCase)) && i + 1 < args.Length)
+                return args[i + 1];
+
+            if (a.StartsWith("--project=", StringComparison.OrdinalIgnoreCase))
+            {
+                var value = a["--project=".Length..].Trim('"');
+                if (value.Length > 0) return value;
+            }
+        }
+        return null;
     }
 
     /// <summary>展开异常链（含内部异常与关键堆栈）为可读文本</summary>

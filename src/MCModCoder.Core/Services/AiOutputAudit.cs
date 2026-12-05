@@ -319,13 +319,13 @@ public static class PngInspector
             case 0: // 灰度
             {
                 int g = bps == 2 ? row[x * 2] : row[x];
-                return ((long)g << 16 | g << 8 | g, 255, g >= 250);
+                return (((long)(uint)g << 16) | ((long)(uint)g << 8) | (uint)g, 255, g >= 250);
             }
             case 2: // RGB
             {
                 int o = x * channels * bps;
                 int r = row[o], g = row[o + bps], b = row[o + 2 * bps];   // 16 位取高字节
-                return ((long)r << 16 | g << 8 | b, 255, r >= 250 && g >= 250 && b >= 250);
+                return (((long)(uint)r << 16) | ((long)(uint)g << 8) | (uint)b, 255, r >= 250 && g >= 250 && b >= 250);
             }
             case 3: // 调色板
             {
@@ -336,19 +336,19 @@ public static class PngInspector
                     r = plte[idx * 3]; g = plte[idx * 3 + 1]; b = plte[idx * 3 + 2];
                 }
                 int alpha = trns != null && trns.Length > idx ? trns[idx] : 255;
-                return ((long)r << 16 | g << 8 | b, alpha, r >= 250 && g >= 250 && b >= 250);
+                return (((long)r << 16) | ((long)g << 8) | b, alpha, r >= 250 && g >= 250 && b >= 250);
             }
             case 4: // 灰度+Alpha
             {
                 int o = x * channels * bps;
                 int g = row[o], a = row[o + bps];
-                return ((long)g << 16 | g << 8 | g, a, g >= 250);
+                return (((long)(uint)g << 16) | ((long)(uint)g << 8) | (uint)g, a, g >= 250);
             }
             default: // 6 = RGBA
             {
                 int o = x * channels * bps;
                 int r = row[o], g = row[o + bps], b = row[o + 2 * bps], a = row[o + 3 * bps];
-                return ((long)r << 16 | g << 8 | b, a, r >= 250 && g >= 250 && b >= 250);
+                return (((long)(uint)r << 16) | ((long)(uint)g << 8) | (uint)b, a, r >= 250 && g >= 250 && b >= 250);
             }
         }
     }

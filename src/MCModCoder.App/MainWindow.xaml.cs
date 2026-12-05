@@ -38,6 +38,7 @@ public partial class MainWindow : Window
 
         NavOverview.Checked += (_, _) => Navigate("overview");
         NavPixel.Checked += (_, _) => Navigate("pixel");
+        NavAi.Checked += (_, _) => Navigate("ai");
         NavRecipe.Checked += (_, _) => Navigate("recipe");
         NavStructure.Checked += (_, _) => Navigate("structure");
         NavMap.Checked += (_, _) => Navigate("map");
@@ -51,7 +52,7 @@ public partial class MainWindow : Window
         NavRender.Checked += (_, _) => Navigate("render");
 
         // 记录导航按钮完整文案（精简侧栏模式只显示图标，恢复时用）
-        TrackNav(NavOverview); TrackNav(NavPixel); TrackNav(NavRecipe); TrackNav(NavStructure);
+        TrackNav(NavOverview); TrackNav(NavPixel); TrackNav(NavAi); TrackNav(NavRecipe); TrackNav(NavStructure);
         TrackNav(NavMap); TrackNav(NavDungeon); TrackNav(NavCode); TrackNav(NavDevEnv);
         TrackNav(NavImport); TrackNav(NavTest); TrackNav(NavSim); TrackNav(NavShader); TrackNav(NavRender);
 
@@ -194,6 +195,7 @@ public partial class MainWindow : Window
     {
         "overview"  => _views.TryGetValue(key, out var v0) ? v0 : _views[key] = new OverviewView(),
         "pixel"     => _views.TryGetValue(key, out var v1) ? v1 : _views[key] = new PixelEditorView(),
+        "ai"        => _views.TryGetValue(key, out var vai) ? vai : _views[key] = new AiImageView(),
         "recipe"    => _views.TryGetValue(key, out var v2) ? v2 : _views[key] = new RecipeEditorView(),
         "structure" => _views.TryGetValue(key, out var v3) ? v3 : _views[key] = new StructureEditorView(),
         "map"       => _views.TryGetValue(key, out var v4) ? v4 : _views[key] = new MapView(),
@@ -221,7 +223,7 @@ public partial class MainWindow : Window
         ContentHost.Content = GetView(key);
         var names = new Dictionary<string, string>
         {
-            ["overview"] = "项目总览", ["pixel"] = "物品图像设计", ["recipe"] = "配方设置",
+            ["overview"] = "项目总览", ["pixel"] = "物品图像设计", ["ai"] = "AI 图像生成", ["recipe"] = "配方设置",
             ["structure"] = "多方块结构设计", ["map"] = "地图编辑", ["dungeon"] = "地牢编辑",
             ["code"] = "代码编写", ["devenv"] = "开发环境", ["import"] = "资源导入", ["test"] = "测试工具",
             ["sim"] = "模拟运行", ["shader"] = "光影编辑", ["render"] = "渲染编辑"
@@ -259,19 +261,51 @@ public partial class MainWindow : Window
                 : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
         };
         if (dlg.ShowDialog(this) != true) return;
+        OpenProjectFromPath(dlg.FileName);
+    }
+
+    /// <summary>
+    /// 从磁盘路径打开项目（供文件对话框、启动参数与外部启动器复用）。
+    /// 传入目录时自动查找其中的 *.mcmproj.json。
+    /// </summary>
+    public void OpenProjectFromPath(string path)
+    {
         try
         {
-            var p = System.Text.Json.JsonSerializer.Deserialize<McProject>(
-                System.IO.File.ReadAllText(dlg.FileName),
-                new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-            if (p == null) { MessageBox.Show(this, "无法解析项目文件。"); return; }
-            if (string.IsNullOrWhiteSpace(p.ProjectDir))
+            var full = System.IO.Path.GetFullPath(path);
+            if (System.IO.Directory.Exists(full))
             {
-                MessageBox.Show(this, "项目文件缺少项目目录信息（ProjectDir 为空），无法打开。\n请使用「新建项目」重新创建。",
-                    "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+                var found = System.IO.Directory.EnumerateFiles(full, "*.mcmproj.json").FirstOrDefault();
+                if (found == null)
+                {
+                    MessageBox.Show(this, "该目录下没有找到项目文件（*.mcmproj.json）。", "提示",
+                        MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+                full = found;
+            }
+
+            if (!System.IO.File.Exists(full))
+            {
+                MessageBox.Show(this, "项目文件不存在：" + full, "错误", MessageBoxButton.OK, MessageBoxImage.Error);
                 return;
             }
+
+            var p = System.Text.Json.JsonSerializer.Deserialize<McProject>(
+                System.IO.File.ReadAllText(full),
+                new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            if (p == null)
+            {
+                MessageBox.Show(this, "无法解析项目文件。", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(p.ProjectDir))
+                p.ProjectDir = System.IO.Path.GetDirectoryName(full) ?? "";
+
             AppContext.OpenProject(p);
+            NavigateTo("overview");
+            StatusText.Text = "已打开项目：" + p.Name;
         }
         catch (Exception ex)
         {
@@ -392,7 +426,7 @@ public partial class MainWindow : Window
     {
         var rb = key switch
         {
-            "overview" => NavOverview, "pixel" => NavPixel, "recipe" => NavRecipe,
+            "overview" => NavOverview, "pixel" => NavPixel, "ai" => NavAi, "recipe" => NavRecipe,
             "structure" => NavStructure, "map" => NavMap, "dungeon" => NavDungeon,
             "code" => NavCode, "devenv" => NavDevEnv, "import" => NavImport,
             "test" => NavTest, "sim" => NavSim, "shader" => NavShader, "render" => NavRender,

@@ -27,7 +27,7 @@
                             <TextBox x:Name="WizName" Grid.Column="1" Text="MyMod"/>
 
                             <TextBlock Grid.Row="1" Text="Mod ID" VerticalAlignment="Center" Margin="0,0,14,0"/>
-                            <TextBox x:Name="WizModId" Grid.Row="1" Grid.Column="1" Text="mymod"/>
+                            <TextBox x:Name="WizModId" Grid.Row="1" Grid.Column="1" Text="mymod" TextChanged="WizModId_TextChanged"/>
 
                             <TextBlock Grid.Row="2" Text="Minecraft 版本" VerticalAlignment="Center" Margin="0,0,14,0"/>
                             <ComboBox x:Name="WizVersion" Grid.Row="2" Grid.Column="1" Width="180" HorizontalAlignment="Left"
