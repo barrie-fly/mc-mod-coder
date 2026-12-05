@@ -33,6 +33,8 @@ public partial class SimulatorView : UserControl
             if (_rsTimer.IsEnabled)
                 _rsTimer.Interval = TimeSpan.FromMilliseconds(600 / Math.Max(1, RsSpeed.Value));
         };
+        RsRepeaterDelay.ValueChanged += (_, _) => _grid.RepeaterDelay = (int)RsRepeaterDelay.Value;
+        _grid.RepeaterDelay = (int)RsRepeaterDelay.Value;
         LoadExampleCircuit();
         DrawRedstone();
         DrawEntities();
@@ -45,35 +47,51 @@ public partial class SimulatorView : UserControl
         RsButton.IsChecked == true ? SimBlock.Button :
         RsLamp.IsChecked == true ? SimBlock.Lamp :
         RsRepeater.IsChecked == true ? SimBlock.RepeaterEast :
-        RsSolid.IsChecked == true ? SimBlock.SolidBlock : SimBlock.Wire;
+        RsComparator.IsChecked == true ? SimBlock.ComparatorEast :
+        RsObserver.IsChecked == true ? SimBlock.ObserverEast :
+        RsSolid.IsChecked == true ? SimBlock.SolidBlock :
+        RsRedstoneBlock.IsChecked == true ? SimBlock.RedstoneBlock : SimBlock.Wire;
 
     private void Rs_MouseDown(object sender, MouseButtonEventArgs e)
     {
         var p = e.GetPosition(RsCanvas);
         int x = (int)(p.X / Cell), y = (int)(p.Y / Cell);
         if (!_grid.In(x, y)) return;
-        bool shift = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
         bool erase = RsErase.IsChecked == true;
+        var cur = _grid.Type[x, y];
+        bool shift = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
 
         if (e.ChangedButton == MouseButton.Right || erase)
         {
             _grid.Remove(x, y);
         }
-        else if (shift && (e.OriginalSource is Shape))
+        else if (e.ChangedButton == MouseButton.Left && shift && RedstoneGrid.IsDirectional(cur))
         {
-            var cur = _grid.Type[x, y];
-            if (cur == SimBlock.Lever || cur == SimBlock.Button)
-                _grid.Interact(x, y);   // Shift+点击 与拉杆/按钮交互
-            else if (cur is SimBlock.RepeaterEast or SimBlock.RepeaterWest or SimBlock.RepeaterSouth or SimBlock.RepeaterNorth)
-                _grid.Rotate(x, y);     // Shift+点击中继器旋转朝向
+            // Shift+左键：只旋转，不改变元件种类（比较器点击留给切换模式）
+            _grid.Rotate(x, y);
+        }
+        else if (e.ChangedButton == MouseButton.Left && (cur == SimBlock.Lever || cur == SimBlock.Button))
+        {
+            // 原版行为：左键直接操作已有拉杆/按钮，不要求先选中同类工具
+            _grid.Interact(x, y);
+        }
+        else if (e.ChangedButton == MouseButton.Left &&
+                 (cur == SimBlock.RepeaterEast || cur == SimBlock.RepeaterWest ||
+                  cur == SimBlock.RepeaterSouth || cur == SimBlock.RepeaterNorth ||
+                  cur == SimBlock.ObserverEast || cur == SimBlock.ObserverWest ||
+                  cur == SimBlock.ObserverSouth || cur == SimBlock.ObserverNorth))
+        {
+            // 点击已有中继器/侦测器旋转朝向（东→南→西→北），无需 Shift
+            _grid.Rotate(x, y);
+        }
+        else if (e.ChangedButton == MouseButton.Left && RedstoneGrid.IsDirectional(cur))
+        {
+            // 比较器：左键切换比较/减法模式（原版行为），旋转用 Shift+左键
+            _grid.ToggleComparatorMode(x, y);
         }
         else
         {
-            var cur = _grid.Type[x, y];
-            if ((cur == SimBlock.Lever || cur == SimBlock.Button) && e.ChangedButton == MouseButton.Left && cur == SelectedBlock())
-                _grid.Interact(x, y);
-            else
-                _grid.Place(x, y, SelectedBlock());
+            _grid.Place(x, y, SelectedBlock());
         }
         DrawRedstone();
     }
@@ -126,6 +144,22 @@ public partial class SimulatorView : UserControl
         _grid.Place(4, 8, SimBlock.Torch);
         _grid.Place(5, 8, SimBlock.Wire);
         _grid.Place(6, 8, SimBlock.Lamp);
+        // 比较器示例：拉杆 → 导线 → 比较器（模拟量透传）→ 灯
+        _grid.Place(1, 5, SimBlock.Lever);
+        _grid.Place(2, 5, SimBlock.Wire);
+        _grid.Place(3, 5, SimBlock.ComparatorEast);
+        _grid.Place(4, 5, SimBlock.Lamp);
+        // 侦测器示例：火把亮灭被侦测到 → 1 刻脉冲点亮灯
+        _grid.Place(1, 11, SimBlock.Lever);
+        _grid.Place(2, 11, SimBlock.Wire);
+        _grid.Place(3, 11, SimBlock.Torch);
+        _grid.Place(4, 11, SimBlock.ObserverEast);
+        _grid.Place(5, 11, SimBlock.Lamp);
+        // 强/弱充能对照：红石块强充能方块 → 导线可供电
+        _grid.Place(8, 11, SimBlock.RedstoneBlock);
+        _grid.Place(9, 11, SimBlock.SolidBlock);
+        _grid.Place(10, 11, SimBlock.Wire);
+        _grid.Place(11, 11, SimBlock.Lamp);
     }
 
     private void DrawRedstone()
@@ -145,14 +179,26 @@ public partial class SimulatorView : UserControl
                 var t = _grid.Type[x, y];
                 if (t == SimBlock.Air) continue;
                 int str = _grid.Strength[x, y];
+                bool isRepeater = t is SimBlock.RepeaterEast or SimBlock.RepeaterWest
+                                       or SimBlock.RepeaterSouth or SimBlock.RepeaterNorth;
+                bool isComparator = t is SimBlock.ComparatorEast or SimBlock.ComparatorWest
+                                         or SimBlock.ComparatorSouth or SimBlock.ComparatorNorth;
+                bool isObserver = t is SimBlock.ObserverEast or SimBlock.ObserverWest
+                                       or SimBlock.ObserverSouth or SimBlock.ObserverNorth;
+
                 Shape shape = t switch
                 {
                     SimBlock.Wire => new Ellipse { Width = Cell * 0.42, Height = Cell * 0.42 },
                     SimBlock.Torch => new Ellipse { Width = Cell * 0.5, Height = Cell * 0.5 },
                     SimBlock.Lever or SimBlock.Button => new Rectangle { Width = Cell * 0.5, Height = Cell * 0.5, RadiusX = 4, RadiusY = 4 },
                     SimBlock.Lamp => new Rectangle { Width = Cell * 0.86, Height = Cell * 0.86, RadiusX = 3, RadiusY = 3 },
-                    SimBlock.RepeaterEast or SimBlock.RepeaterWest or SimBlock.RepeaterSouth or SimBlock.RepeaterNorth
+                    SimBlock.RedstoneBlock => new Rectangle { Width = Cell * 0.7, Height = Cell * 0.7, RadiusX = 2, RadiusY = 2 },
+                    SimBlock.RepeaterEast or SimBlock.RepeaterWest or SimBlock.ComparatorEast or SimBlock.ComparatorWest
                         => new Rectangle { Width = Cell * 0.8, Height = Cell * 0.36, RadiusX = 2, RadiusY = 2 },
+                    SimBlock.RepeaterSouth or SimBlock.RepeaterNorth or SimBlock.ComparatorSouth or SimBlock.ComparatorNorth
+                        => new Rectangle { Width = Cell * 0.36, Height = Cell * 0.8, RadiusX = 2, RadiusY = 2 },
+                    SimBlock.ObserverEast or SimBlock.ObserverWest or SimBlock.ObserverSouth or SimBlock.ObserverNorth
+                        => new Rectangle { Width = Cell * 0.66, Height = Cell * 0.66, RadiusX = 2, RadiusY = 2 },
                     _ => new Rectangle { Width = Cell * 0.86, Height = Cell * 0.86, RadiusX = 2, RadiusY = 2 },
                 };
                 Color c = t switch
@@ -163,12 +209,38 @@ public partial class SimulatorView : UserControl
                     SimBlock.Button => _grid.Timer[x, y] > 0 ? Colors.Orange : Colors.SlateGray,
                     SimBlock.Lamp => _grid.OnState[x, y] ? Color.FromRgb(0xFF, 0xE0, 0x70) : Color.FromRgb(0x5A, 0x4E, 0x30),
                     SimBlock.SolidBlock => Colors.Gray,
+                    SimBlock.RedstoneBlock => Color.FromRgb(0xB0, 0x1C, 0x1C),
                     _ => str > 0 ? Colors.Orange : Colors.SlateGray,
                 };
                 shape.Fill = new SolidColorBrush(c);
                 Canvas.SetLeft(shape, x * Cell + (Cell - shape.Width) / 2);
                 Canvas.SetTop(shape, y * Cell + (Cell - shape.Height) / 2);
                 RsCanvas.Children.Add(shape);
+
+                // 方向箭头：让"朝哪边输出"一眼可见（中继器/比较器/侦测器统一用同一套箭头）
+                if (isRepeater || isComparator || isObserver)
+                {
+                    var arrowBrush = new SolidColorBrush(str > 0
+                        ? Color.FromRgb(0xFF, 0xF2, 0xC0)
+                        : Color.FromRgb(0x86, 0x86, 0x86));
+                    RsCanvas.Children.Add(BuildDirectionArrow(x * Cell + Cell / 2, y * Cell + Cell / 2, t, arrowBrush));
+                }
+
+                // 比较器模式标记：＋ 比较模式 / － 减法模式（原版用火把亮灭表示，这里直接写符号）
+                if (isComparator)
+                {
+                    var mode = new TextBlock
+                    {
+                        Text = _grid.ComparatorSubtract[x, y] ? "−" : "+",
+                        FontSize = 11,
+                        FontWeight = FontWeights.Bold,
+                        Foreground = Brushes.White,
+                        IsHitTestVisible = false
+                    };
+                    Canvas.SetLeft(mode, x * Cell + Cell * 0.5 + 2);
+                    Canvas.SetTop(mode, y * Cell + Cell * 0.5 - 1);
+                    RsCanvas.Children.Add(mode);
+                }
 
                 if (ShowStrength.IsChecked == true && str > 0)
                 {
@@ -178,6 +250,21 @@ public partial class SimulatorView : UserControl
                     RsCanvas.Children.Add(lbl);
                 }
             }
+    }
+
+    /// <summary>方向性元件的输出方向箭头（East/West 指右/左，South/North 指下/上）</summary>
+    private static Polygon BuildDirectionArrow(double cx, double cy, SimBlock t, Brush brush)
+    {
+        double tip = Cell * 0.16, wing = Cell * 0.11;
+        bool east = t is SimBlock.RepeaterEast or SimBlock.ComparatorEast or SimBlock.ObserverEast;
+        bool west = t is SimBlock.RepeaterWest or SimBlock.ComparatorWest or SimBlock.ObserverWest;
+        bool south = t is SimBlock.RepeaterSouth or SimBlock.ComparatorSouth or SimBlock.ObserverSouth;
+
+        var points = east ? new PointCollection { new(cx + tip, cy), new(cx - tip, cy - wing), new(cx - tip, cy + wing) }
+                   : west ? new PointCollection { new(cx - tip, cy), new(cx + tip, cy - wing), new(cx + tip, cy + wing) }
+                   : south ? new PointCollection { new(cx, cy + tip), new(cx - wing, cy - tip), new(cx + wing, cy - tip) }
+                   : new PointCollection { new(cx, cy - tip), new(cx - wing, cy + tip), new(cx + wing, cy + tip) };
+        return new Polygon { Points = points, Fill = brush, IsHitTestVisible = false };
     }
 
     // ================= 实体 =================

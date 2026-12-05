@@ -16,10 +16,13 @@
                         <RadioButton x:Name="RsWire" Content="红石导线" GroupName="rs" IsChecked="True" Margin="0,6,0,0"/>
                         <RadioButton x:Name="RsTorch" Content="红石火把" GroupName="rs" Margin="0,4,0,0"/>
                         <RadioButton x:Name="RsLever" Content="拉杆（点击切换）" GroupName="rs" Margin="0,4,0,0"/>
-                        <RadioButton x:Name="RsButton" Content="按钮（脉冲）" GroupName="rs" Margin="0,4,0,0"/>
+                        <RadioButton x:Name="RsButton" Content="按钮（10 刻脉冲）" GroupName="rs" Margin="0,4,0,0"/>
                         <RadioButton x:Name="RsLamp" Content="红石灯" GroupName="rs" Margin="0,4,0,0"/>
-                        <RadioButton x:Name="RsRepeater" Content="中继器（Shift+左键旋转）" GroupName="rs" Margin="0,4,0,0"/>
-                        <RadioButton x:Name="RsSolid" Content="实心方块" GroupName="rs" Margin="0,4,0,0"/>
+                        <RadioButton x:Name="RsRepeater" Content="中继器（点击旋转）" GroupName="rs" Margin="0,4,0,0"/>
+                        <RadioButton x:Name="RsComparator" Content="比较器（点击切比较/减法）" GroupName="rs" Margin="0,4,0,0"/>
+                        <RadioButton x:Name="RsObserver" Content="侦测器（点击旋转）" GroupName="rs" Margin="0,4,0,0"/>
+                        <RadioButton x:Name="RsSolid" Content="实心方块（可充能）" GroupName="rs" Margin="0,4,0,0"/>
+                        <RadioButton x:Name="RsRedstoneBlock" Content="红石块（恒定电源）" GroupName="rs" Margin="0,4,0,0"/>
                         <RadioButton x:Name="RsErase" Content="橡皮擦" GroupName="rs" Margin="0,4,0,0"/>
 
                         <TextBlock Text="信号强度可视化" Style="{StaticResource DimText}" Margin="0,12,0,0"/>
@@ -33,14 +36,24 @@
                         </StackPanel>
                         <TextBlock Text="模拟速度" Style="{StaticResource DimText}" Margin="0,10,0,2"/>
                         <Slider x:Name="RsSpeed" Minimum="1" Maximum="20" Value="6" IsSnapToTickEnabled="True" TickFrequency="1"/>
+                        <DockPanel Margin="0,8,0,2">
+                            <TextBlock Text="中继器延迟（刻）" Style="{StaticResource DimText}"/>
+                            <TextBlock Text="{Binding Value, ElementName=RsRepeaterDelay, StringFormat={}{0:F0}}"
+                                       Style="{StaticResource DimText}" HorizontalAlignment="Right"/>
+                        </DockPanel>
+                        <Slider x:Name="RsRepeaterDelay" Minimum="1" Maximum="4" Value="1"
+                                IsSnapToTickEnabled="True" TickFrequency="1"/>
                         <Button Content="载入示例：非门/时钟电路" Margin="0,10,0,0" Click="RsExample_Click"/>
                         <TextBlock Style="{StaticResource DimText}" Margin="0,10,0,0" TextWrapping="Wrap"
-                                   Text="左键放置 / Shift+左键与拉杆·按钮交互、旋转中继器 / 右键或橡皮擦擦除。信号强度 15 级衰减，火把反相，中继器定向整流，实心方块可充能传电。"/>
+                                   Text="左键放置；点击已有拉杆/按钮切换，点击中继器/侦测器旋转朝向，点击比较器切换比较/减法模式；Shift+左键旋转任意方向性元件；右键或橡皮擦擦除。信号 15 级衰减，强充能方块可供电给导线、弱充能方块只能驱动火把/中继器/比较器/灯，中继器可被侧面通电锁存，侦测器探测方块状态变化并输出 1 刻脉冲。"/>
                     </StackPanel>
                 </Border>
                 <Border Grid.Column="1" Background="{DynamicResource DeepBgBrush}" BorderBrush="{DynamicResource BorderBrush}"
                         BorderThickness="1" CornerRadius="8" ClipToBounds="True">
-                    <Canvas x:Name="RsCanvas" MouseLeftButtonDown="Rs_MouseDown" MouseRightButtonDown="Rs_MouseDown"
+                    <!-- 必须给 Canvas 一个透明背景：null 背景的空白区域不参与命中测试，
+                         会导致单击空格无法放置，只能靠拖动进来的鼠标事件碰运气。 -->
+                    <Canvas x:Name="RsCanvas" Background="Transparent"
+                            MouseLeftButtonDown="Rs_MouseDown" MouseRightButtonDown="Rs_MouseDown"
                             MouseMove="Rs_MouseMove" ClipToBounds="True"/>
                 </Border>
             </Grid>
@@ -83,7 +96,8 @@
                 </Border>
                 <Border Grid.Column="1" Background="{DynamicResource DeepBgBrush}" BorderBrush="{DynamicResource BorderBrush}"
                         BorderThickness="1" CornerRadius="8" ClipToBounds="True">
-                    <Canvas x:Name="EntCanvas" MouseLeftButtonDown="EntCanvas_MouseDown" ClipToBounds="True"/>
+                    <Canvas x:Name="EntCanvas" Background="Transparent"
+                            MouseLeftButtonDown="EntCanvas_MouseDown" ClipToBounds="True"/>
                 </Border>
             </Grid>
         </TabItem>
