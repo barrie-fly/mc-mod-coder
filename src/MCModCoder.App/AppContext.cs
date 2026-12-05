@@ -112,11 +112,41 @@ public static class AppContext
     // ---------- 跨模块数据流转 ----------
     /// <summary>结构设计器接收外部结构（如从地牢编辑器推送）</summary>
     public static event Action<StructureData>? StructurePushed;
-    public static void PushStructure(StructureData s) => StructurePushed?.Invoke(s);
+    public static void PushStructure(StructureData s)
+    {
+        PendingStructure = s;          // 结构编辑器尚未创建时也能收到（创建后自动取用）
+        StructurePushed?.Invoke(s);
+    }
+
+    /// <summary>最近一次推送但尚未被结构编辑器取走的结构（控件未创建时的中转区）</summary>
+    public static StructureData? PendingStructure { get; private set; }
+
+    /// <summary>取走暂存结构（一次性消费，避免视图重建后重复套用旧数据）</summary>
+    public static StructureData? TakePendingStructure()
+    {
+        var s = PendingStructure;
+        PendingStructure = null;
+        return s;
+    }
 
     /// <summary>像素编辑器导出的纹理 → 渲染编辑器/3D预览共享</summary>
     public static event Action<string>? TexturePushed;   // 参数：纹理显示名
-    public static void PushTexture(string textureName) => TexturePushed?.Invoke(textureName);
+    public static void PushTexture(string textureName)
+    {
+        PendingTexture = textureName;   // 渲染编辑器未创建时暂存
+        TexturePushed?.Invoke(textureName);
+    }
+
+    /// <summary>最近一次推送但尚未被渲染编辑器取走的纹理名</summary>
+    public static string? PendingTexture { get; private set; }
+
+    /// <summary>取走暂存纹理名（一次性消费）</summary>
+    public static string? TakePendingTexture()
+    {
+        var t = PendingTexture;
+        PendingTexture = null;
+        return t;
+    }
 
     /// <summary>
     /// 请求在「代码编写」编辑器中打开指定文件并跳转到行（全局快速搜索的代码定位入口）。

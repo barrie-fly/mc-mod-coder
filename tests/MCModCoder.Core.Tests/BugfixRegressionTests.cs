@@ -60,7 +60,7 @@ public class BugfixRegressionTests
             var json = File.ReadAllText(model);
             Assert.Contains("\"layer0\": \"rubymod:item/ruby\"", json);
             Assert.DoesNotContain("textures/", json);
-            Assert.Equal(3, written.Count);   // pack.mcmeta + 纹理 + 模型
+            Assert.Equal(4, written.Count);   // pack.mcmeta + pack.png + 纹理 + 模型
         }
         finally { TestSupport.DeleteTempDir(root); }
     }
@@ -74,7 +74,7 @@ public class BugfixRegressionTests
             var written = ResourcePackExporter.Generate(root, "../evil", 15,
                 new[] { ("../secret", new byte[] { 1 }), ("C:/abs", new byte[] { 2 }) });
 
-            Assert.Single(written);   // 仅 pack.mcmeta，越界/绝对路径纹理全部跳过
+            Assert.Equal(2, written.Count);   // pack.mcmeta + pack.png，越界/绝对路径纹理全部跳过
             Assert.False(File.Exists(Path.Combine(root, "..", "secret.png")));
             Assert.False(Directory.Exists(Path.Combine(root, "assets")));
         }

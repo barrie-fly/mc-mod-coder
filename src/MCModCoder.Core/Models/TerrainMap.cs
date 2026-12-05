@@ -89,17 +89,19 @@ public class TerrainMap
         {
             for (int y = 0; y < Size; y++)
                 for (int x = 0; x < Size; x++)
-                    // 13 是旧硬编码，Biomes.All 实际有 14 项，最后一项永远取不到
                     SetB(x, y, (int)(x / (double)Size * Biomes.All.Length + rng.NextDouble() * 0.6) % Biomes.All.Length);
         }
+
+        // 噪声参数提到循环外：1024×1024 时原来每像素新建两个数组（约 200 万次分配），
+        // 生成过程会被 GC 拖到数秒；常量表只读，复用即可。
+        double[] freqs = { 0.008, 0.016, 0.032, 0.064 };
+        double[] amps = { 1.0, 0.5, 0.25, 0.12 };
 
         for (int y = 0; y < Size; y++)
         {
             for (int x = 0; x < Size; x++)
             {
                 double h = 0;
-                double[] freqs = { 0.008, 0.016, 0.032, 0.064 };
-                double[] amps  = { 1.0, 0.5, 0.25, 0.12 };
                 for (int i = 0; i < 4; i++)
                     h += Noise2(x * freqs[i] + offsets[i].fx, y * freqs[i] + offsets[i].fy) * amps[i];
                 int height = (int)(baseHeight + h * amplitude);

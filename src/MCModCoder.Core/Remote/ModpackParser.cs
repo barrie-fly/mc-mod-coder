@@ -142,20 +142,33 @@ public static class ModpackParser
             return null;
         }
 
-        // 逐个获取文件下载信息
+        // 逐个获取文件下载信息。单个文件查询失败（如作者已删文件、临时 5xx）只跳过该文件，
+        // 不让整个整合包导入报废；全部失败时才视为解析失败。
+        List<string> skipped = new();
         foreach (var (projectId, fileId) in wanted)
         {
             ct.ThrowIfCancellationRequested();
-            var info = await CurseForgeClient.GetFileAsync(projectId.ToString(), fileId.ToString(), ct);
-            plan.Files.Add(new ModpackFileEntry
+            try
             {
-                Source = "CurseForge",
-                RelativePath = "mods/" + info.FileName,
-                Url = info.Url,
-                Sha1 = info.Sha1,
-                SizeBytes = info.SizeBytes
-            });
+                var info = await CurseForgeClient.GetFileAsync(projectId.ToString(), fileId.ToString(), ct);
+                plan.Files.Add(new ModpackFileEntry
+                {
+                    Source = "CurseForge",
+                    RelativePath = "mods/" + info.FileName,
+                    Url = info.Url,
+                    Sha1 = info.Sha1,
+                    SizeBytes = info.SizeBytes
+                });
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
+            {
+                skipped.Add($"{projectId}/{fileId}（{ex.Message}）");
+            }
         }
+        if (skipped.Count > 0 && plan.Files.Count == 0)
+            throw new InvalidOperationException(
+                $"整合包的 {wanted.Count} 个模组文件全部查询失败，首个原因：{skipped[0]}");
         return plan;
     }
 

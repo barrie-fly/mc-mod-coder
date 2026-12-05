@@ -102,10 +102,15 @@ public partial class RecipeEditorView : UserControl
     {
         string modid = AppContext.CurrentProject?.ModId.ToLowerInvariant() ?? "mymod";
         var r = new RecipeDefinition { Id = $"{modid}:new_recipe_{_all.Count + 1}" };
-        _all.Add(new RecipeListItem { Recipe = r });
-        RecipeList.ItemsSource = _all;
-        RecipeList.SelectedItem = _all[^1];
+        var item = new RecipeListItem { Recipe = r };
+        _all.Add(item);
+        // 先重建筛选列表再选中：原实现先 `ItemsSource = _all` 再 ApplyFilter()，
+        // ApplyFilter 会整体替换 ItemsSource 并清空选中项，导致新建后编辑器立刻回到「未选择」状态。
+        SearchBox.Text = "";
+        CategoryFilter.SelectedIndex = 0;
         ApplyFilter();
+        RecipeList.SelectedItem = item;
+        RecipeList.ScrollIntoView(item);
     }
 
     private void DelRecipe_Click(object sender, RoutedEventArgs e)
@@ -424,6 +429,14 @@ public partial class RecipeEditorView : UserControl
             host.Children.Add(Wrap("加热要求 heatRequirement", heat));
         }
 
+        if (schema.HasFluid)
+        {
+            host.Children.Add(Wrap("流体（fluid，如 water / lava / #forge:water —— 缺省则该配方无法导出）",
+                TextField(r.FluidItem, v => { r.FluidItem = v; Validate(false); })));
+            host.Children.Add(Wrap("流体数量（mB，1000 = 1 桶）",
+                NumBox(r.FluidAmount, v => { r.FluidAmount = (int)v; Validate(false); }, 1, 1_000_000)));
+        }
+
         if (schema.HasResearch)
             host.Children.Add(Wrap("研究解锁键 research（留空 = 无需研究）",
                 TextField(r.Research, v => r.Research = v, validate: true)));
@@ -487,6 +500,7 @@ public partial class RecipeEditorView : UserControl
         }
         if (s.HasTime) yield return "processingTime";
         if (s.HasHeat) yield return "heatRequirement";
+        if (s.HasFluid) yield return "fluid{item/tag,amount}";
         if (s.HasEnergy) yield return "energy";
         if (s.HasResearch) yield return "research";
         if (s.HasTool && s.Id != "farmersdelight:cutting") yield return "reagent";

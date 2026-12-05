@@ -22,9 +22,22 @@ public partial class DevEnvView : UserControl
             WizVersion.Items.Add(v.Version);
         WizVersion.SelectedItem = "1.20.1";   // 默认 1.20.1（版本列表现为全版本，不能用固定索引）
         _wizardSync.Tick += (_, _) => SyncModId();
-        _wizardSync.Start();
         AppContext.ProjectChanged += RefreshSettings;
-        Loaded += (_, _) => RefreshSettings();
+        // 定时器与静态事件都必须在视图卸载时释放：否则视图被移除后仍每 300ms 轮询，
+        // 且 ProjectChanged 会长期持有本控件（导航频繁切换时累积为内存泄漏）
+        Loaded += (_, _) =>
+        {
+            // 幂等订阅：视图被反复挂载/卸载时不会重复注册，也不会漏订阅
+            AppContext.ProjectChanged -= RefreshSettings;
+            AppContext.ProjectChanged += RefreshSettings;
+            _wizardSync.Start();
+            RefreshSettings();
+        };
+        Unloaded += (_, _) =>
+        {
+            _wizardSync.Stop();
+            AppContext.ProjectChanged -= RefreshSettings;
+        };
     }
 
     /// <summary>模组 ID 跟随项目名（用户未手改时）</summary>
@@ -238,17 +251,58 @@ public partial class DevEnvView : UserControl
     {
         var p = AppContext.CurrentProject;
         if (p == null || _nameBox == null) { MessageBox.Show("请先打开项目。"); return; }
-        p.Name = _nameBox.Text.Trim();
-        p.Package = _pkgBox!.Text.Trim();
+
+        // 设置页此前不做任何校验（只有新建向导校验）：项目名会变成 <名称>.mcmproj.json 的文件名，
+        // 包名会直接写进 package 语句与源码目录，非法值会导致保存抛异常或生成无法编译的工程。
+        string newName = _nameBox.Text.Trim();
+        if (newName.Length == 0)
+        {
+            MessageBox.Show("项目名称不能为空。", "输入校验", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        if (newName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+        {
+            MessageBox.Show("项目名称不能包含 \\ / : * ? \" < > | 等文件名非法字符。", "输入校验",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        string newPkg = _pkgBox!.Text.Trim();
+        if (!System.Text.RegularExpressions.Regex.IsMatch(newPkg,
+                @"^[a-zA-Z_][a-zA-Z0-9_]*(\.[a-zA-Z_][a-zA-Z0-9_]*)*$"))
+        {
+            MessageBox.Show("Java 包名无效：应形如 com.example.mymod（每段以字母或下划线开头，仅含字母/数字/下划线）。",
+                "输入校验", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        string newJava = _javaBox!.Text.Trim();
+        if (!int.TryParse(newJava, out var javaVer) || javaVer < 8 || javaVer > 99)
+        {
+            MessageBox.Show("Java 版本应为 8~99 之间的整数（如 8、17、21）。", "输入校验",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        // 项目文件名由 Name 推导：改名后旧文件会留在磁盘上，之后再打开它会得到一份旧项目
+        string oldName = p.Name;
+        string oldProjectFile = p.ProjectFilePath;
+
+        p.Name = newName;
+        p.Package = newPkg;
         p.Author = _authorBox!.Text.Trim();
         p.Description = _descBox!.Text;
         p.McVersion = (string?)_verBox!.SelectedItem ?? p.McVersion;
         p.ModLoader = (string?)_loaderBox!.SelectedItem ?? p.ModLoader;
-        p.Build.JavaVersion = _javaBox!.Text;
+        p.Build.JavaVersion = newJava;
         p.ModifiedAt = DateTime.Now;
         try
         {
             TemplateGenerator.Generate(p);   // 重新生成配置文件（保留用户源码）
+            if (!string.Equals(oldName, newName, StringComparison.Ordinal) &&
+                !string.Equals(oldProjectFile, p.ProjectFilePath, StringComparison.OrdinalIgnoreCase))
+            {
+                try { File.Delete(oldProjectFile); } catch { /* 旧文件占用时保留，不阻断保存 */ }
+            }
+            AppContext.PushRecent(p.ProjectFilePath, p.Name);
             AppContext.SetStatus("✔ 项目设置已保存，build.gradle 等配置已按新设置重新生成。");
         }
         catch (Exception ex)
@@ -279,29 +333,34 @@ public partial class DevEnvView : UserControl
         BtnBuild.IsEnabled = false;
         BtnStopBuild.IsEnabled = true;
         BtnBuild.Content = "⏳ 构建中…";
-        using var cts = new CancellationTokenSource();
+        // 令牌源生命周期与方法同长：构建结束才释放，避免用户中途「停止」时访问已释放对象
+        var cts = new CancellationTokenSource();
         _buildCts = cts;
         try
         {
             BuildLog.Clear();
             SetLog($"[{DateTime.Now:HH:mm:ss}] 开始构建 {p.Name}（{p.McVersion} / {p.ModLoader}）…");
+            if (!ProjectBuilder.HasWrapper(p))
+                SetLog("未检测到 gradlew.bat：本次使用内置构建（产出资源/元数据 jar，不含已编译字节码）。点「⚙ 补齐 Gradle Wrapper」可切换到真实构建。");
 
-            string gradlew = Path.Combine(p.ProjectDir, "gradlew.bat");
-            if (File.Exists(gradlew))
+            var outcome = await ProjectBuilder.BuildAsync(p, LogThreadSafe, cts.Token).ConfigureAwait(true);
+
+            if (outcome.Success)
             {
-                await RunGradleAsync(p, gradlew, cts.Token);
+                SetLog($"✔ {outcome.Message}");
+                SetLog($"  产物：{outcome.RelativeJarPath(p)}（{SafeSize(outcome.JarPath)}）");
+                AppContext.SetStatus("构建成功：" + Path.GetFileName(outcome.JarPath ?? ""));
             }
             else
             {
-                SetLog("未检测到 gradlew.bat，执行内置模拟构建流程（生成 Gradle Wrapper 后可进行真实构建）：");
-                await SimulateBuildAsync(p, ct: cts.Token);
+                SetLog($"✖ {outcome.Message}");
+                foreach (var line in outcome.LogTail) SetLog("  | " + line);
+                AppContext.SetStatus("构建失败：" + outcome.Message);
             }
 
             if (RunClientCheck.IsChecked == true)
-            {
-                SetLog("\n[启动] runClient（如已配置 Forge/Fabric 运行环境将拉起游戏客户端）…");
-                await SimulateBuildAsync(p, runClient: true, ct: cts.Token);
-            }
+                await RunClientAsync(p, cts.Token).ConfigureAwait(true);
+
             SetLog($"[{DateTime.Now:HH:mm:ss}] 构建流程结束。");
         }
         catch (OperationCanceledException)
@@ -321,66 +380,77 @@ public partial class DevEnvView : UserControl
             BtnBuild.IsEnabled = true;
             BtnStopBuild.IsEnabled = false;
             BtnBuild.Content = "🔨 一键构建";
+            cts.Dispose();
         }
     }
 
-    private async Task RunGradleAsync(McProject p, string gradlew, CancellationToken ct)
+    /// <summary>构建回调来自线程池，写日志必须切回 UI 线程</summary>
+    private void LogThreadSafe(string line)
     {
+        if (Dispatcher.CheckAccess()) SetLog(line);
+        else Dispatcher.BeginInvoke(() => SetLog(line));
+    }
+
+    private static string SafeSize(string? path)
+    {
+        try { return path != null && File.Exists(path) ? $"{new FileInfo(path).Length / 1024.0:F1} KB" : "文件缺失"; }
+        catch { return "大小未知"; }
+    }
+
+    /// <summary>构建后启动客户端：真实构建走 gradlew runClient；内置构建明确说明无法启动，不做假动作</summary>
+    private async Task RunClientAsync(McProject p, CancellationToken ct)
+    {
+        if (!ProjectBuilder.HasWrapper(p))
+        {
+            SetLog("ℹ 已跳过「启动游戏客户端」：内置构建不含已编译字节码；需先补齐 Gradle Wrapper 并安装 JDK。");
+            return;
+        }
+
+        SetLog("\n[启动] 执行 gradlew runClient（首次会下载依赖，耗时较长）…");
         var psi = new ProcessStartInfo
         {
             FileName = "cmd.exe",
-            Arguments = $"/c \"{gradlew}\" build --console=plain {(p.Build.ParallelBuild ? "--parallel" : "")} {p.Build.ExtraGradleArgs}".Trim(),
+            Arguments = $"/c \"{Path.Combine(p.ProjectDir, "gradlew.bat")}\" runClient",
             WorkingDirectory = p.ProjectDir,
             RedirectStandardOutput = true, RedirectStandardError = true,
             UseShellExecute = false, CreateNoWindow = true
         };
         using var proc = Process.Start(psi);
-        if (proc == null) { SetLog("✖ 无法启动 Gradle 进程。"); return; }
-        proc.OutputDataReceived += (_, ev) => { if (ev.Data != null) Dispatcher.BeginInvoke(() => SetLog(ev.Data)); };
-        proc.ErrorDataReceived += (_, ev) => { if (ev.Data != null) Dispatcher.BeginInvoke(() => SetLog("[stderr] " + ev.Data)); };
+        if (proc == null) { SetLog("✖ 无法启动客户端进程。"); return; }
+        proc.OutputDataReceived += (_, ev) => { if (ev.Data != null) LogThreadSafe("[client] " + ev.Data); };
+        proc.ErrorDataReceived += (_, ev) => { if (ev.Data != null) LogThreadSafe("[client][stderr] " + ev.Data); };
         proc.BeginOutputReadLine();
         proc.BeginErrorReadLine();
-
         try
         {
-            await proc.WaitForExitAsync(ct);
+            await proc.WaitForExitAsync(ct).ConfigureAwait(true);
         }
         catch (OperationCanceledException)
         {
-            // 连同 cmd → gradle → java 子进程一起结束，避免后台残留占用构建目录
+            // 连同 cmd → gradle → java 子进程一起结束，避免残留占用构建目录
             try { proc.Kill(entireProcessTree: true); } catch { }
             throw;
         }
-
-        SetLog(proc.ExitCode == 0 ? "✔ Gradle 构建成功。" : $"✖ Gradle 构建失败（退出码 {proc.ExitCode}）。请检查上方日志。");
+        SetLog(proc.ExitCode == 0 ? "✔ 客户端进程已退出。" : $"✖ 客户端进程退出码 {proc.ExitCode}。");
     }
 
-    private async Task SimulateBuildAsync(McProject p, bool runClient = false, CancellationToken ct = default)
+    /// <summary>补齐 Gradle Wrapper：写入 gradlew.bat 与 gradle-wrapper.properties；本机有 gradle 时顺带生成 wrapper jar</summary>
+    private async void FixWrapper_Click(object sender, RoutedEventArgs e)
     {
-        SetLog("> configure build ……");
-        await Task.Delay(300, ct);
-        SetLog($"> Java {p.Build.JavaVersion} · Loader {p.ModLoader} · MC {p.McVersion}");
-        await Task.Delay(300, ct);
+        var p = AppContext.CurrentProject;
+        if (p == null) { MessageBox.Show("请先打开项目。"); return; }
+        if (_building) { MessageBox.Show("构建进行中，请先等待完成或停止。"); return; }
 
-        int javaFiles = 0;
         try
         {
-            javaFiles = Directory.EnumerateFiles(Path.Combine(p.ProjectDir, "src"), "*.java", SearchOption.AllDirectories).Count();
+            var result = await Task.Run(() => ProjectBuilder.EnsureWrapper(p, LogThreadSafe)).ConfigureAwait(true);
+            SetLog((result.HasWrapperJar ? "✔ " : "⚠ ") + result.Message);
+            AppContext.SetStatus(result.HasWrapperJar ? "Gradle Wrapper 已就绪，可执行真实构建" : "已写入 Wrapper 脚本，仍缺 gradle-wrapper.jar");
         }
-        catch { }
-        SetLog($"> compileJava：编译 {javaFiles} 个 Java 源文件");
-        for (int i = 0; i <= 4; i++)
+        catch (Exception ex)
         {
-            ct.ThrowIfCancellationRequested();
-            await Task.Delay(160, ct);
-            SetLog($"  ▏编译进度 {i * 25}%");
+            SetLog("✖ 补齐 Gradle Wrapper 失败：" + ex.Message);
         }
-        SetLog("> processResources：打包资源（纹理 / 模型 / 配方数据包）");
-        await Task.Delay(300, ct);
-        string jar = Path.Combine(p.ProjectDir, p.Build.OutputDir, $"{p.ModId}-1.0.0.jar");
-        SetLog($"> 将生成：{jar}（模拟输出，磁盘上不会产生真实 jar 文件）");
-        SetLog(runClient ? "✔ 模拟构建完成（未产出真实 jar——安装 JDK 与 Gradle Wrapper 后执行「一键构建」即可进行真实构建）。"
-                        : "✔ 模拟构建完成（未产出真实 jar——安装 JDK 与 Gradle Wrapper 后执行「一键构建」即可进行真实构建）。");
     }
 
     private void PackModpack_Click(object sender, RoutedEventArgs e)

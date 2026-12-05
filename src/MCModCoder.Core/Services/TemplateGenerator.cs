@@ -93,17 +93,17 @@ public static class TemplateGenerator
         }
 
         // pack.mcmeta（资源包）
-        File.WriteAllText(Path.Combine(resourcesDir, "pack.mcmeta"),
+        OverwriteWithBackup(root, "src/main/resources/pack.mcmeta",
             $$"""{ "pack": { "pack_format": {{ver.PackFormat}}, "description": "{{tp.Name}} 资源" } }""");
         written.Add("src/main/resources/pack.mcmeta");
 
-        // 工作台元数据
-        File.WriteAllText(p.ProjectFilePath,
+        // 工作台元数据（项目文件与生成文件同处项目根目录）
+        OverwriteWithBackup(root, Path.GetFileName(p.ProjectFilePath),
             System.Text.Json.JsonSerializer.Serialize(p, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
         written.Add(Path.GetFileName(p.ProjectFilePath));
 
         // .gitignore（版本控制接口预留）
-        File.WriteAllText(Path.Combine(root, ".gitignore"),
+        OverwriteWithBackup(root, ".gitignore",
             "build/\n.gradle/\nrun/\nout/\n.idea/\n*.iml\n.eclipse/\n*.launch\n");
         written.Add(".gitignore");
 
@@ -112,10 +112,30 @@ public static class TemplateGenerator
 
     private static void Write(string root, string rel, string content, List<string> written)
     {
+        OverwriteWithBackup(root, rel, content);
+        written.Add(rel);
+    }
+
+    /// <summary>
+    /// 模板写入（覆盖前自动备份）：重新生成（如「保存设置」改了 MC 版本/加载器）会覆盖
+    /// build.gradle / mods.toml 等文件，用户手工修改过的内容若无备份就永久丢失。
+    /// 旧版本保留在 &lt;项目&gt;/backup/generated/ 下（同名覆盖，仅保留最近一版）。
+    /// </summary>
+    private static void OverwriteWithBackup(string root, string rel, string content)
+    {
         var path = Path.Combine(root, rel.Replace('/', Path.DirectorySeparatorChar));
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        try
+        {
+            if (File.Exists(path))
+            {
+                var backupPath = Path.Combine(root, "backup", "generated", rel.Replace('/', Path.DirectorySeparatorChar));
+                Directory.CreateDirectory(Path.GetDirectoryName(backupPath)!);
+                File.Copy(path, backupPath, overwrite: true);
+            }
+        }
+        catch { /* 备份失败不阻断生成 */ }
         File.WriteAllText(path, content);
-        written.Add(rel);
     }
 
     /// <summary>净化模组 ID：仅保留小写字母/数字/下划线，保证可安全用于目录名与构建脚本</summary>

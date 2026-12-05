@@ -121,12 +121,23 @@ public class DungeonGraph
             }
         }
 
-        // 4) 环路连接
+        // 4) 环路连接（已有直连的房间对不再重复连，否则同一对房间会出现两条重叠走廊）
+        var linked = new HashSet<(string, string)>();
+        foreach (var c in Corridors)
+            linked.Add(c.FromRoom.CompareTo(c.ToRoom) < 0 ? (c.FromRoom, c.ToRoom) : (c.ToRoom, c.FromRoom));
+
         var linkable = Rooms.ToList();
         for (int i = 0; i < linkable.Count; i++)
             for (int j = i + 1; j < linkable.Count; j++)
-                if (rng.NextDouble() < Rules.LoopConnectionRate)
-                    Corridors.Add(new DungeonCorridor { FromRoom = linkable[i].Id, ToRoom = linkable[j].Id, Width = Rules.CorridorWidth });
+            {
+                var a = linkable[i].Id;
+                var b = linkable[j].Id;
+                var key = a.CompareTo(b) < 0 ? (a, b) : (b, a);
+                if (linked.Contains(key)) continue;                 // 已连通：跳过
+                if (rng.NextDouble() >= Rules.LoopConnectionRate) continue;
+                Corridors.Add(new DungeonCorridor { FromRoom = a, ToRoom = b, Width = Rules.CorridorWidth });
+                linked.Add(key);
+            }
     }
 
     private enum DungeonDir { North, South, East, West }

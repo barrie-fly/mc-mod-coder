@@ -27,6 +27,11 @@ public class MaterialConfig
     public double Roughness { get; set; } = 0.8;
     public double Emission { get; set; } = 0.0;
     public string BaseColor { get; set; } = "#C8C8C8";
+    /// <summary>
+    /// 基础纹理名（项目 workspace/textures 下的 PNG 名称，不含扩展名）。
+    /// 由「物品图像设计」「AI 图像生成」保存纹理时推送过来，随效果 JSON 一起保存。
+    /// </summary>
+    public string Texture { get; set; } = "";
     public bool UseNormalMap { get; set; } = true;
     public bool UseSpecularMap { get; set; } = false;
     public string RenderLayer { get; set; } = "solid";  // solid / cutout / translucent

@@ -88,15 +88,17 @@
                 </Grid.RowDefinitions>
                 <Border Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource BorderBrush}"
                         BorderThickness="1" CornerRadius="8" Padding="12,8">
-                    <StackPanel Orientation="Horizontal">
+                    <WrapPanel Orientation="Horizontal">
                         <Button x:Name="BtnBuild" Content="🔨 一键构建" Style="{StaticResource AccentButton}" Click="Build_Click"/>
                         <Button x:Name="BtnStopBuild" Content="⏹ 停止" Margin="8,0,0,0" Click="StopBuild_Click"
                                 IsEnabled="False" ToolTip="终止正在运行的 Gradle 构建（含子进程）"/>
+                        <Button Content="⚙ 补齐 Gradle Wrapper" Margin="10,0,0,0" Click="FixWrapper_Click"
+                                ToolTip="为缺少 gradlew.bat 的项目写入 wrapper 脚本与 gradle-wrapper.properties，使「一键构建」走真实 Gradle"/>
                         <Button Content="📦 打包整合包（资源+数据+模组清单）" Margin="10,0,0,0" Click="PackModpack_Click"/>
                         <Button Content="🚀 部署到测试环境" Margin="10,0,0,0" Click="DeployTest_Click"
                                 ToolTip="跳转到「测试工具」模块进行部署与热重载"/>
                         <CheckBox x:Name="RunClientCheck" Content="构建后启动游戏客户端" Margin="14,0,0,0" VerticalAlignment="Center"/>
-                    </StackPanel>
+                    </WrapPanel>
                 </Border>
                 <Border Grid.Row="1" Background="{DynamicResource LogBgBrush}" BorderBrush="{DynamicResource BorderBrush}"
                         BorderThickness="1" CornerRadius="8" Margin="0,10,0,0" ClipToBounds="True">

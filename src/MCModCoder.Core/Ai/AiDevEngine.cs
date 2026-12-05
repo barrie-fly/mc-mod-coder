@@ -108,7 +108,7 @@ public static class RequirementAnalyzer
     private static string NormalizeIngredient(string raw)
     {
         var s = raw.Trim().ToLowerInvariant();
-        if (s.Contains(':')) return GenerateCodeSkill.SanitizeId(s.Replace(':', '_')).Replace('_', ':') is var r && r.Length > 0 ? s : "";
+        if (s.Contains(':')) return IsValidNamespacedId(s) ? s : "";
         var table = new (string Word, string Item)[]
         {
             ("铁锭", "minecraft:iron_ingot"), ("木棍", "minecraft:stick"), ("棍子", "minecraft:stick"),
@@ -118,6 +118,20 @@ public static class RequirementAnalyzer
         };
         return table.FirstOrDefault(t => t.Word == s).Item is { Length: > 0 } hit ? hit
              : s.All(char.IsAsciiLetterOrDigit) ? $"minecraft:{s}" : "";
+    }
+
+    /// <summary>
+    /// 校验 命名空间:路径 形式是否合法（与配方校验的 IdRegex 同口径）。
+    /// 旧实现把 ':' 换成 '_' 再换回来做「是否非空」判断，任何输入都能通过，
+    /// 于是 "::" / ":abc" 这类非法 ID 会被当成合法原料塞进配方。
+    /// </summary>
+    private static bool IsValidNamespacedId(string s)
+    {
+        var parts = s.Split(':');
+        if (parts.Length != 2) return false;
+        static bool SegOk(string seg) => seg.Length > 0 &&
+            seg.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.' or '/');
+        return SegOk(parts[0]) && SegOk(parts[1]);
     }
 }
 

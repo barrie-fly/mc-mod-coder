@@ -175,11 +175,14 @@ public static partial class RecipeValidator
                 Err($"模板 {schema.Id} 属于「{schema.Kind.DisplayName()}」，与当前配方类型不一致。",
                     "保持配方类型与模板同类，或换一个匹配的模板。");
 
-            var inputs = r.MachineInputs.Concat(r.RitualOfferings).Where(x => !x.IsEmpty).ToList();
+            var inputs = EffectiveInputs(schema, r);
             foreach (var i in inputs)
             {
                 var id = i.Tag ?? i.Item ?? "";
-                if (!IdRegex().IsMatch(i.Tag != null ? id[1..] : id))
+                // 标签以 '#' 开头：用 TrimStart 取裸 ID，避免 Tag 为空串时 id[1..] 抛越界异常
+                // （Tag=""/Item="x" 这种"两个字段都被赋值"的状态经 JSON 反序列化后会出现，IsEmpty 过滤不掉）
+                var bare = i.Tag != null ? id.TrimStart('#') : id;
+                if (!IdRegex().IsMatch(bare))
                     Err($"材料 \"{id}\" 格式不合法。", "物品/标签 ID 应形如 命名空间:路径。");
                 if (i.Count < 1)
                     Err($"材料 \"{id}\" 数量小于 1。", "请把数量设为 ≥ 1。");
@@ -232,6 +235,17 @@ public static partial class RecipeValidator
                 Err($"能量为负数（{r.EnergyPerTick}）。", "能量应为 ≥ 0 的整数。");
             if (schema.HasHeat && r.HeatRequirement is not ("heated" or "superheated"))
                 Warn($"模板 \"{schema.Id}\" 的加热要求写成了 \"{r.HeatRequirement}\"。", "只能填 heated 或 superheated；留空表示不需要加热。");
+            if (schema.HasFluid)
+            {
+                var fluid = (r.FluidItem ?? "").Trim();
+                if (fluid.Length == 0)
+                    Err($"模板 \"{schema.Id}\" 需要流体（fluid），但未填写。",
+                        "注液/灌装配方必须指定流体（如 water 或 #forge:water），否则模组会直接拒绝加载该配方。");
+                else if (!IdRegex().IsMatch(fluid.StartsWith('#') ? fluid[1..] : fluid))
+                    Err($"流体 \"{fluid}\" 格式不合法。", "流体/标签 ID 应形如 minecraft:water 或 #forge:water。");
+                if (r.FluidAmount <= 0)
+                    Warn($"流体数量为 {r.FluidAmount}。", "数量单位为 mB，常见值 1000（1 桶）；0 通常会被模组视为无效配方。");
+            }
             if (schema.HasMana && r.Mana <= 0)
                 Warn("魔力消耗为 0。", "符文祭坛的 mana 字段通常为一个正整数，0 可能导致祭坛拒绝执行。");
             if (schema.HasBlood && r.Blood <= 0)
@@ -248,6 +262,19 @@ public static partial class RecipeValidator
             if (r.UnsupportedKeys.Count > 0)
                 Warn($"该配方包含 {r.UnsupportedKeys.Count} 个「{schema.Id}」未建模的字段：{string.Join(", ", r.UnsupportedKeys)}。",
                     "这些字段导出时会丢失；若必须原样保留，请改用「自定义」类型。");
+        }
+
+        /// <summary>
+        /// 校验用的材料集合必须与导出器实际读取的字段一致：
+        /// 机器类 schema 只读 MachineInputs，仪式类才把旧字段 RitualOfferings 一并合并。
+        /// 此前一律合并，会让 create:deploying「恰好 2 项」这类校验通过、实际只导出 1 项。
+        /// </summary>
+        static List<RecipeStack> EffectiveInputs(ModRecipeSchema schema, RecipeDefinition recipe)
+        {
+            var source = schema.Kind == RecipeType.Machine
+                ? recipe.MachineInputs
+                : recipe.MachineInputs.Concat(recipe.RitualOfferings);
+            return source.Where(x => !x.IsEmpty).ToList();
         }
 
         void CheckInputCount(string schemaId, int count)

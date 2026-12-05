@@ -51,8 +51,45 @@ public partial class RenderView : UserControl
         SampleVal.Text = _acfg.Sample(SampleSlider.Value).ToString("0.00");
         _timer.Tick += (_, _) => Tick();
         _timer.Start();
-        Loaded += (_, _) => { if (_playing) _timer.Start(); };
+        Loaded += (_, _) =>
+        {
+            if (_playing) _timer.Start();
+            // 像素编辑器 / AI 图像保存纹理后会推送纹理名：此前没有任何订阅者，
+            // 「已推送至渲染编辑器」实际上什么也没发生。这里接住它作为材质的基础纹理。
+            AppContext.TexturePushed += OnTexturePushed;
+            AppContext.ProjectChanged += OnProjectChangedRender;
+            if (AppContext.TakePendingTexture() is { Length: > 0 } pending) OnTexturePushed(pending);
+        };
         Unloaded += (_, _) => _timer.Stop();
+        Unloaded += (_, _) =>
+        {
+            AppContext.TexturePushed -= OnTexturePushed;
+            AppContext.ProjectChanged -= OnProjectChangedRender;
+        };
+    }
+
+    /// <summary>接收外部推送的纹理：写入材质并提示（找不到文件时仍保留名称，便于用户自查）</summary>
+    private void OnTexturePushed(string textureName)
+    {
+        var name = (textureName ?? "").Trim();
+        if (name.Length == 0) return;
+        AppContext.TakePendingTexture();   // 已实时应用，避免下次进入再套用一次
+        _mcfg.Texture = name;
+        if (MTexture != null) MTexture.Text = name;
+        UpdateSphere();
+        string? detail = null;
+        if (AppContext.CurrentProject is { } p)
+        {
+            var file = System.IO.Path.Combine(AppContext.DirTextures(p), name + ".png");
+            detail = File.Exists(file) ? "（已关联 workspace/textures）" : "（纹理库中未找到同名 PNG）";
+        }
+        AppContext.SetStatus($"材质已接收纹理「{name}」{detail}");
+    }
+
+    private void OnProjectChangedRender()
+    {
+        if (MTexture == null) return;
+        MTexture.Text = _mcfg.Texture ?? "";
     }
 
     // ---------- 主循环 ----------
@@ -193,6 +230,7 @@ public partial class RenderView : UserControl
         if (MName == null || Metal == null || Rough == null || Emis == null || BaseCol == null
             || NMap == null || SMap == null || layerSolid == null || layerCutout == null) return;
         _mcfg.Name = string.IsNullOrWhiteSpace(MName.Text) ? "MyMaterial" : MName.Text.Trim();
+        _mcfg.Texture = MTexture == null ? _mcfg.Texture : MTexture.Text.Trim();
         _mcfg.Metalness = Metal.Value;
         _mcfg.Roughness = Rough.Value;
         _mcfg.Emission = Emis.Value;
@@ -231,6 +269,7 @@ public partial class RenderView : UserControl
     private void ApplyMaterial()
     {
         MName.Text = _mcfg.Name;
+        if (MTexture != null) MTexture.Text = _mcfg.Texture ?? "";
         Metal.Value = _mcfg.Metalness;
         Rough.Value = _mcfg.Roughness;
         Emis.Value = _mcfg.Emission;

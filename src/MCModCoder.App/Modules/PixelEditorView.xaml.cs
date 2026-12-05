@@ -114,7 +114,9 @@ public partial class PixelEditorView : UserControl
                     if (a == 0) continue;
                     int sb = src[si] & 0xFF, sg = (src[si] >> 8) & 0xFF, sr = (src[si] >> 16) & 0xFF;
                     int di = si;
-                    int db = dst[di] & 0xFF, dg = (dst[di] >> 8) & 0xFF, dr = (dst[di] >> 16) & 0xFF, da = dst[di] >> 24;
+                    // 目标 alpha 必须 & 0xFF：BGRA 像素以 int 存放，alpha=255 时最高位为 1（负数），
+                    // 直接右移会符号扩展成 -1，导致叠加层的 alpha/颜色整体算错（半透明图层会被"吃掉"）。
+                    int db = dst[di] & 0xFF, dg = (dst[di] >> 8) & 0xFF, dr = (dst[di] >> 16) & 0xFF, da = (dst[di] >> 24) & 0xFF;
                     int outA = a + da * (255 - a) / 255;
                     int outR = outA == 0 ? 0 : (sr * a + dr * da * (255 - a) / 255) / outA;
                     int outG = outA == 0 ? 0 : (sg * a + dg * da * (255 - a) / 255) / outA;
@@ -546,7 +548,7 @@ public partial class PixelEditorView : UserControl
             int a = (byte)(tpx[p] >> 24) * oa / 255;
             if (a == 0) continue;
             int sb = tpx[p] & 0xFF, sg = (tpx[p] >> 8) & 0xFF, sr = (tpx[p] >> 16) & 0xFF;
-            int db = bpx[p] & 0xFF, dg = (bpx[p] >> 8) & 0xFF, dr = (bpx[p] >> 16) & 0xFF, da = bpx[p] >> 24;
+            int db = bpx[p] & 0xFF, dg = (bpx[p] >> 8) & 0xFF, dr = (bpx[p] >> 16) & 0xFF, da = (bpx[p] >> 24) & 0xFF;
             int outA = a + da * (255 - a) / 255;
             int outR = outA == 0 ? 0 : (sr * a + dr * da * (255 - a) / 255) / outA;
             int outG = outA == 0 ? 0 : (sg * a + dg * da * (255 - a) / 255) / outA;
@@ -705,7 +707,8 @@ public partial class PixelEditorView : UserControl
             enc.Frames.Add(BitmapFrame.Create(_composite!));
             using var fs = File.Create(file);
             enc.Save(fs);
-            AppContext.PushTexture(dlg.Value.Trim());
+            // 推送净化后的名称：与磁盘文件一致，渲染编辑器才能按名找到这张 PNG
+            AppContext.PushTexture(safeName);
             AppContext.SetStatus($"纹理已保存：{file}（已推送至渲染编辑器）");
         }
         catch (Exception ex) { MessageBox.Show("保存失败：" + ex.Message); }

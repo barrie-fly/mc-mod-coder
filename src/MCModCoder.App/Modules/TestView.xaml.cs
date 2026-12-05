@@ -39,7 +39,11 @@ public partial class TestView : UserControl
         RefreshProcs_Click(null, null!);
         _perfTimer.Tick += SamplePerf;
         _fpsTimer.Tick += (_, _) => { _previewFps = _frames; _frames = 0; };
-        _fpsTimer.Start();
+        // 预览帧率计时器跟随视图生命周期：离开页面就停，回来再启动；
+        // 否则视图销毁后仍每秒触发回调，白白占用资源。
+        // _perfTimer 是进程监控（由用户在按钮上显式启停），不在此自动启动。
+        Loaded += (_, _) => _fpsTimer.Start();
+        Unloaded += (_, _) => _fpsTimer.Stop();
     }
 
     // ================= 部署 / 热重载 =================

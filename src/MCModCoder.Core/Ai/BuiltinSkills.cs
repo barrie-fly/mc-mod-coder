@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Text.RegularExpressions;
+using MCModCoder.Core.IO;
 using MCModCoder.Core.Models;
 using MCModCoder.Core.Serialization;
 using MCModCoder.Core.Services;
@@ -95,7 +96,8 @@ public class WriteFileSkill : ISkill
         if (!AiSkills.TryResolveInProject(ctx, args.GetValueOrDefault("path", ""), out var full, out var err))
             return SkillResult.Fail(err);
         Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-        File.WriteAllText(full, args.GetValueOrDefault("content", ""));
+        // 与工作台统一走原子写：AI 连续写同一文件时不会因中途失败留下半截内容
+        SafeFile.WriteAllText(full, args.GetValueOrDefault("content", ""), backup: false);
         return SkillResult.Ok($"已写入 {args["path"]}（{args.GetValueOrDefault("content", "").Length} 字符）",
             new() { ["path"] = args["path"], ["fullPath"] = full });
     }
@@ -356,7 +358,7 @@ public class SnippetSkill : ISkill
         {
             if (!AiSkills.TryResolveInProject(ctx, file, out var full, out var err)) return SkillResult.Fail(err);
             Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-            File.WriteAllText(full, code);
+            SafeFile.WriteAllText(full, code, backup: false);
             outputs["path"] = file;
             return SkillResult.Ok($"片段「{snip.Name}」已写入 {file}", outputs);
         }
@@ -496,7 +498,12 @@ public class GenerateRecipeSkill : ISkill
         var dir = Path.Combine(p.ProjectDir, "src", "main", "resources", "data", modid, folder);
         Directory.CreateDirectory(dir);
         var file = Path.Combine(dir, result + ".json");
-        File.WriteAllText(file, RecipeJsonSerializer.ToDatapackJson(recipe));
+        // ToDatapackJson 对未绑定 schema 的机器/仪式配方返回 null：直接 WriteAllText(null) 会抛
+        // ArgumentNullException，用户看到的是崩溃而不是"缺模板"这种可读原因
+        var json = RecipeJsonSerializer.ToDatapackJson(recipe);
+        if (string.IsNullOrWhiteSpace(json))
+            return SkillResult.Fail($"配方 \"{recipe.Id}\" 无法序列化为数据包 JSON：请先为 {type} 配方选择目标模组模板（schema），或改用「自定义」类型直接给出 JSON。");
+        SafeFile.WriteAllText(file, json, backup: false);
         return SkillResult.Ok($"配方已生成：{result}.json（{type}）",
             new() { ["path"] = $"src/main/resources/data/{modid}/{folder}/{result}.json", ["id"] = recipe.Id });
     }
@@ -539,7 +546,7 @@ public class BuildProjectSkill : ISkill
 {
     public string Name => "build.project";
     public string DisplayName => "构建项目";
-    public string Description => "构建当前项目产出 jar：有 gradlew.bat 走真实 Gradle，否则执行内置模拟构建（打包资源到 build/libs/<modid>-1.0.0.jar）";
+    public string Description => "构建当前项目产出 jar：有 gradlew.bat 走真实 Gradle，否则执行内置构建（把资源与加载器元数据打包为 build/libs/<modid>-1.0.0.jar，不含已编译字节码）";
     public SkillCategory Category => SkillCategory.Build;
     public IReadOnlyList<SkillParam> Params { get; } = Array.Empty<SkillParam>();
 
@@ -547,153 +554,20 @@ public class BuildProjectSkill : ISkill
     {
         var p = ctx.Project;
         if (p == null || string.IsNullOrWhiteSpace(p.ProjectDir)) return SkillResult.Fail("缺少项目上下文，请先创建或打开项目");
-        var gradlew = Path.Combine(p.ProjectDir, "gradlew.bat");
-        return File.Exists(gradlew) ? RunRealGradle(ctx, p, gradlew) : RunSimulatedBuild(ctx, p);
-    }
 
-    private static SkillResult RunRealGradle(SkillContext ctx, McProject p, string gradlew)
-    {
-        ctx.WriteLog("  检测到 gradlew.bat，执行真实 Gradle 构建…");
-        var psi = new System.Diagnostics.ProcessStartInfo
+        // 构建逻辑统一由 ProjectBuilder 实现（工作台「一键构建」与 AI 技能共用同一套行为）
+        var outcome = ProjectBuilder.BuildAsync(p, ctx.WriteLog).GetAwaiter().GetResult();
+        if (!outcome.Success)
+            return SkillResult.Fail(outcome.Message, string.Join("\n", outcome.LogTail));
+
+        long bytes = 0;
+        try { if (outcome.JarPath != null) bytes = new FileInfo(outcome.JarPath).Length; } catch { }
+        return SkillResult.Ok(outcome.Message, new()
         {
-            FileName = "cmd.exe",
-            Arguments = $"/c \"{gradlew}\" build --console=plain {(p.Build.ParallelBuild ? "--parallel" : "")} {p.Build.ExtraGradleArgs}".Trim(),
-            WorkingDirectory = p.ProjectDir,
-            RedirectStandardOutput = true, RedirectStandardError = true,
-            UseShellExecute = false, CreateNoWindow = true,
-        };
-        using var proc = System.Diagnostics.Process.Start(psi);
-        if (proc == null) return SkillResult.Fail("无法启动 Gradle 进程");
-        var tail = new List<string>();
-        var tailLock = new object();
-        proc.OutputDataReceived += (_, e) =>
-        {
-            if (e.Data == null) return;
-            lock (tailLock) { tail.Add(e.Data); if (tail.Count > 200) tail.RemoveAt(0); }
-            ctx.WriteLog("  | " + e.Data);
-        };
-        proc.ErrorDataReceived += (_, e) => { if (e.Data != null) ctx.WriteLog("  | [stderr] " + e.Data); };
-        proc.BeginOutputReadLine(); proc.BeginErrorReadLine();
-        if (!proc.WaitForExit(10 * 60 * 1000))
-        {
-            try { proc.Kill(entireProcessTree: true); } catch { }
-            return SkillResult.Fail("Gradle 构建超时（10 分钟），已终止进程。");
-        }
-        proc.WaitForExit();   // 等待异步输出全部排空，避免读到不完整的日志
-        var libs = Path.Combine(p.ProjectDir, p.Build.OutputDir.Replace('/', Path.DirectorySeparatorChar));
-        var jar = Directory.Exists(libs)
-            ? Directory.GetFiles(libs, "*.jar").OrderByDescending(f => File.GetLastWriteTime(f)).FirstOrDefault()
-            : null;
-        List<string> tailSnapshot;
-        lock (tailLock) tailSnapshot = tail.TakeLast(20).ToList();
-        if (proc.ExitCode != 0 || jar == null)
-            return SkillResult.Fail($"Gradle 构建失败（退出码 {proc.ExitCode}）",
-                string.Join("\n", tailSnapshot));
-        return SkillResult.Ok($"Gradle 构建成功：{Path.GetFileName(jar)}",
-            new() { ["jar"] = Path.GetRelativePath(p.ProjectDir, jar), ["mode"] = "real" });
-    }
-
-    private static SkillResult RunSimulatedBuild(SkillContext ctx, McProject p)
-    {
-        var resDir = Path.Combine(p.ProjectDir, "src", "main", "resources");
-        int javaFiles = 0, resFiles = 0;
-        try { javaFiles = Directory.EnumerateFiles(Path.Combine(p.ProjectDir, "src"), "*.java", SearchOption.AllDirectories).Count(); } catch { }
-        try { resFiles = Directory.EnumerateFiles(resDir, "*", SearchOption.AllDirectories).Count(); } catch { }
-        ctx.WriteLog($"  编译 {javaFiles} 个 Java 源文件，打包 {resFiles} 个资源文件（模拟构建）");
-
-        var libsDir = Path.Combine(p.ProjectDir, p.Build.OutputDir.Replace('/', Path.DirectorySeparatorChar));
-        Directory.CreateDirectory(libsDir);
-        var modid = GenerateCodeSkill.SanitizeId(p.ModId);
-        if (modid.Length == 0) modid = "mymod";
-        var jarPath = Path.Combine(libsDir, $"{modid}-1.0.0.jar");
-        using (var fs = new FileStream(jarPath, FileMode.Create))
-        using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
-        {
-            // 资源目录可能同样包含描述文件，先记录已写条目，避免 jar 中出现重复条目
-            var entryNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            void AddText(string name, string content)
-            {
-                if (entryNames.Add(name)) WriteEntry(zip, name, content);
-            }
-            AddText("META-INF/MANIFEST.MF",
-                "Manifest-Version: 1.0\r\n" +
-                $"Implementation-Title: {p.Name}\r\nBuilt-By: MCModCoder-AI-Engine\r\n\r\n");
-            // 加载器描述文件（进 jar 的关键元数据）
-            switch (p.ModLoader)
-            {
-                case "NeoForge":
-                    AddText("META-INF/neoforge.mods.toml", LoaderToml(p, "neoforge"));
-                    break;
-                case "Fabric" or "Rift":
-                    AddText("fabric.mod.json",
-                        $$"""{ "schemaVersion": 1, "id": "{{modid}}", "version": "1.0.0", "name": "{{JsonStr(p.Name)}}" }""");
-                    break;
-                default:
-                    AddText("META-INF/mods.toml", LoaderToml(p, "forge"));
-                    if (p.McVersion == "1.12.2")
-                        AddText("mcmod.info",
-                            $$"""[{ "modid": "{{modid}}", "name": "{{JsonStr(p.Name)}}", "version": "1.0.0", "mcversion": "{{p.McVersion}}" }]""");
-                    break;
-            }
-            AddText("pack.mcmeta",
-                $$"""{ "pack": { "pack_format": {{McVersions.Find(p.McVersion)?.PackFormat ?? 15}}, "description": "{{JsonStr(p.Name)}} 资源" } }""");
-            // 收录项目资源文件
-            if (Directory.Exists(resDir))
-                foreach (var f in Directory.EnumerateFiles(resDir, "*", SearchOption.AllDirectories))
-                {
-                    var entry = Path.GetRelativePath(resDir, f).Replace('\\', '/');
-                    if (entryNames.Add(entry)) WriteEntry(zip, entry, File.ReadAllBytes(f));
-                }
-        }
-        return SkillResult.Ok($"模拟构建完成：{modid}-1.0.0.jar（{javaFiles} 源码 / {resFiles} 资源）",
-            new() { ["jar"] = $"{p.Build.OutputDir}/{modid}-1.0.0.jar", ["mode"] = "simulated" });
-    }
-
-    /// <summary>JSON 字符串内容转义：名称/描述等用户输入可能含引号、反斜杠或换行</summary>
-    private static string JsonStr(string? s) => (s ?? "")
-        .Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "").Replace("\n", " ");
-
-    /// <summary>TOML 基本字符串内容转义</summary>
-    private static string TomlStr(string? s) => (s ?? "")
-        .Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "").Replace("\n", " ");
-
-    private static string LoaderToml(McProject p, string loader)
-    {
-        var modid = GenerateCodeSkill.SanitizeId(p.ModId);
-        if (modid.Length == 0) modid = "mymod";
-        return
-        $$"""
-        modLoader = "javafml"
-        loaderVersion = "[1,)"
-        license = "All Rights Reserved"
-
-        [[mods]]
-        modId = "{{modid}}"
-        version = "1.0.0"
-        displayName = "{{TomlStr(p.Name)}}"
-        authors = "{{TomlStr(p.Author)}}"
-        description = "{{TomlStr(p.Description)}}"
-
-        [[dependencies.{{modid}}]]
-        modId = "{{loader}}"
-        mandatory = true
-        versionRange = "[1,)"
-        ordering = "NONE"
-        """;
-    }
-
-    private static void WriteEntry(ZipArchive zip, string entryName, string content)
-    {
-        var e = zip.CreateEntry(entryName);
-        using var w = new StreamWriter(e.Open()) { NewLine = "\n" };
-        w.Write(content);
-    }
-
-    private static void WriteEntry(ZipArchive zip, string entryName, byte[] bytes)
-    {
-        var e = zip.CreateEntry(entryName);
-        using var s = e.Open();
-        s.Write(bytes, 0, bytes.Length);
+            ["jar"] = outcome.RelativeJarPath(p),
+            ["mode"] = outcome.Mode == BuildMode.Real ? "real" : "simulated",
+            ["bytes"] = bytes.ToString(),
+        });
     }
 }
 

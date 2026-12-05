@@ -24,6 +24,8 @@ public sealed class ModRecipeSchema
     public bool HasEnergy { get; init; }
     public bool HasChance { get; init; }
     public bool HasHeat { get; init; }
+    /// <summary>是否需要流体字段（Create 注液/灌装类配方缺 fluid 会被模组拒绝加载）</summary>
+    public bool HasFluid { get; init; }
     public bool HasMana { get; init; }
     public bool HasBlood { get; init; }
     public bool HasResearch { get; init; }
@@ -84,7 +86,8 @@ public static class ModRecipeSchemas
         Add(new ModRecipeSchema
         {
             Id = "create:filling", Mod = "Create", Name = "注液", Kind = RecipeType.Machine,
-            HasChance = true,
+            HasChance = true, HasFluid = true,
+            InputHint = "输入（被灌装的物品，每行一项）",
             Build = BuildCreateLike, Fill = FillCreateLike
         });
         Add(new ModRecipeSchema
@@ -275,6 +278,16 @@ public static class ModRecipeSchemas
         if (s.HasTime) root["processingTime"] = Math.Max(1, r.ProcessTime);
         if (s.HasHeat && !string.IsNullOrWhiteSpace(r.HeatRequirement))
             root["heatRequirement"] = r.HeatRequirement;
+        if (s.HasFluid)
+        {
+            // fluid 只接受一个流体（物品或标签）＋ amount；缺了它模组加载会直接失败
+            var fluid = new JsonObject();
+            var id = (r.FluidItem ?? "").Trim();
+            if (id.StartsWith('#')) fluid["tag"] = id.TrimStart('#');
+            else if (id.Length > 0) fluid["item"] = id;
+            if (r.FluidAmount > 0) fluid["amount"] = r.FluidAmount;
+            root["fluid"] = fluid;
+        }
         root["results"] = RecipeJson.Array(r.MachineOutputs
             .Where(o => !RecipeJson.IsAir(o.Item))
             .Select(o => (JsonNode?)RecipeJson.ResultJson(o, s.HasChance)));
@@ -287,6 +300,21 @@ public static class ModRecipeSchemas
         r.MachineOutputs = RecipeJson.ParseResults(root["results"] as JsonArray);
         if (s.HasTime) r.ProcessTime = RecipeJson.GetInt(root, "processingTime", 200);
         if (s.HasHeat) r.HeatRequirement = RecipeJson.GetStr(root, "heatRequirement") ?? "";
+        if (s.HasFluid)
+        {
+            if (root["fluid"] is JsonObject fluid)
+            {
+                var item = RecipeJson.GetStr(fluid, "item") ?? "";
+                var tag = RecipeJson.GetStr(fluid, "tag") ?? "";
+                r.FluidItem = item.Length > 0 ? item : tag.Length > 0 ? "#" + tag.TrimStart('#') : "";
+                r.FluidAmount = RecipeJson.GetInt(fluid, "amount", 1000);
+            }
+            else
+            {
+                r.FluidItem = "";
+                r.FluidAmount = 1000;
+            }
+        }
     }
 
     private static JsonObject BuildMekanism(ModRecipeSchema s, RecipeDefinition r)
@@ -585,6 +613,7 @@ public static class ModRecipeSchemas
         var set = new HashSet<string>(StringComparer.Ordinal) { "type" };
         if (s.HasTime) set.Add("processingTime");
         if (s.HasHeat) set.Add("heatRequirement");
+        if (s.HasFluid) set.Add("fluid");
         if (s.HasEnergy) { set.Add("energy"); set.Add("source"); }
         if (s.HasMana) set.Add("mana");
         if (s.HasBlood) set.Add("blood");

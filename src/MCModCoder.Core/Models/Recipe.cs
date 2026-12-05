@@ -209,6 +209,13 @@ public class RecipeDefinition
     public string SchemaId { get; set; } = "";
     /// <summary>Create 的加热要求："" / heated / superheated</summary>
     public string HeatRequirement { get; set; } = "";
+    /// <summary>
+    /// 注液/灌装类配方必需的流体（Create filling 的 fluid 字段）：物品或标签 ID。
+    /// 留空时该配方不能被导出——Create 会因为缺少 fluid 直接拒绝加载。
+    /// </summary>
+    public string FluidItem { get; set; } = "";
+    /// <summary>流体数量（mB，1000 = 1 桶；Create 默认 1000）</summary>
+    public int FluidAmount { get; set; } = 1000;
     /// <summary>Botania 魔力消耗</summary>
     public int Mana { get; set; }
     /// <summary>血魔法 LP 消耗</summary>

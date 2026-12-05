@@ -406,8 +406,9 @@ public partial class MainWindow : Window
         var cts = new CancellationTokenSource();
         var previous = _searchCts;
         _searchCts = cts;
+        // 只取消、不在这里 Dispose：上一轮仍在 await 中，提前释放会让它的 Token 访问抛
+        // ObjectDisposedException；各轮在自身 finally 中释放自己的 CTS 即可。
         previous?.Cancel();
-        previous?.Dispose();
 
         List<WorkspaceSearchHit> hits;
         try

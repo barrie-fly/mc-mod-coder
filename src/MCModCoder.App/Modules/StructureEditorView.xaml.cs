@@ -40,14 +40,30 @@ public partial class StructureEditorView : UserControl
         BuildDefaultScene();
         RefreshBlockList();
         UpdateInfo();
-        AppContext.StructurePushed += s =>
+        // 只在可见期间订阅静态推送事件：不可见时不接收（推送会暂存在 AppContext.PendingStructure），
+        // 重新进入时再取用；同时避免视图被多次创建时重复订阅造成一次推送多次套用。
+        Loaded += (_, _) =>
         {
-            CopyInto(s);
-            AppContext.SetStatus($"已接收结构「{s.Name}」（来自地牢编辑器）。");
+            _rig?.Attach();
+            AppContext.StructurePushed += OnStructurePushed;
+            if (AppContext.TakePendingStructure() is { } pending)
+            {
+                CopyInto(pending);
+                AppContext.SetStatus($"已接收结构「{pending.Name}」（来自地牢编辑器）。");
+            }
         };
-        // 相机装置订阅的是静态逐帧事件：视图不可见时退订，避免后台空转与对象滞留
-        Loaded += (_, _) => _rig?.Attach();
-        Unloaded += (_, _) => _rig?.Detach();
+        Unloaded += (_, _) =>
+        {
+            _rig?.Detach();
+            AppContext.StructurePushed -= OnStructurePushed;
+        };
+    }
+
+    private void OnStructurePushed(StructureData s)
+    {
+        AppContext.TakePendingStructure();   // 已实时应用，清掉中转副本避免下次进入重复套用
+        CopyInto(s);
+        AppContext.SetStatus($"已接收结构「{s.Name}」（来自地牢编辑器）。");
     }
 
     private void CopyInto(StructureData s)

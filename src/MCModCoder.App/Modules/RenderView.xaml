@@ -82,6 +82,8 @@
                             <TextBlock Text="材质参数" FontWeight="SemiBold"/>
                             <TextBlock Text="名称" Style="{StaticResource DimText}" Margin="0,6,0,2"/>
                             <TextBox x:Name="MName" Text="MyMaterial" TextChanged="M_Changed"/>
+                            <TextBlock Text="基础纹理（由像素编辑器 / AI 图像推送）" Style="{StaticResource DimText}" Margin="0,8,0,2"/>
+                            <TextBox x:Name="MTexture" Text="" TextChanged="M_Changed" ToolTip="填入项目纹理库中的纹理名（不含 .png）；从「物品图像设计」保存纹理时会自动填入"/>
                             <TextBlock Text="金属度" Style="{StaticResource DimText}" Margin="0,8,0,2"/>
                             <Slider x:Name="Metal" Minimum="0" Maximum="1" Value="0" ValueChanged="M_Changed"/>
                             <TextBlock Text="粗糙度" Style="{StaticResource DimText}" Margin="0,6,0,2"/>

@@ -125,19 +125,25 @@ public partial class CodeEditorView : UserControl
     {
         try
         {
-            string text = new TextRange(Editor.Document.ContentStart, Editor.Document.ContentEnd).Text;
-            string norm = text.Replace("\r\n", "\n");
-            var lines = norm.Split('\n');
-            if (line > lines.Length) line = lines.Length;
             if (line < 1) return;
+            string raw = GetRawText();
 
+            // 按原文换行定位（"\r\n" 两个字符都算进偏移量），才能与 TextPointer 偏移对齐
             int offset = 0;
-            for (int i = 0; i < line - 1; i++) offset += lines[i].Length + 1;
+            for (int n = 1; n < line; n++)
+            {
+                int nl = raw.IndexOf('\n', offset);
+                if (nl < 0) { offset = raw.Length; break; }
+                offset = nl + 1;
+            }
 
             var tp = Editor.Document.ContentStart.GetPositionAtOffset(offset, LogicalDirection.Forward);
             if (tp == null) return;
-            var lineEnd = tp.GetPositionAtOffset(lines[line - 1].Length, LogicalDirection.Forward) ?? tp;
-            Editor.Selection.Select(tp, lineEnd);
+            int lineEnd = raw.IndexOf('\n', offset);
+            int length = (lineEnd < 0 ? raw.Length : lineEnd) - offset;
+            if (length > 0 && raw.Length > offset + length && raw[offset + length - 1] == '\r') length--;
+            var end = tp.GetPositionAtOffset(Math.Max(1, length), LogicalDirection.Forward) ?? tp;
+            Editor.Selection.Select(tp, end);
             Editor.CaretPosition = tp;
             Dispatcher.BeginInvoke(new Action(() =>
             {
@@ -200,6 +206,14 @@ public class ExampleEvents {
         return range.Text.Replace("\r\n", "\n").TrimEnd('\n');
     }
 
+    /// <summary>
+    /// 文档原始文本（保留段落分隔 "\r\n"）。用于需要与 TextPointer 偏移对齐的场景——
+    /// 高亮、查找、按行跳转都必须用它：GetText 把 "\r\n" 折成 "\n" 会让偏移量
+    /// 每多一行就少 1，长文件里高亮/定位会明显错位到前一行。
+    /// </summary>
+    private string GetRawText()
+        => new TextRange(Editor.Document.ContentStart, Editor.Document.ContentEnd).Text;
+
     private void SetText(string text)
     {
         _highlighting = true;
@@ -211,7 +225,18 @@ public class ExampleEvents {
 
     private void InsertAtCaret(string text)
     {
-        Editor.CaretPosition.InsertTextInRun(text);
+        if (string.IsNullOrEmpty(text)) return;
+        var caret = Editor.CaretPosition;
+        try
+        {
+            // 光标落在段落边界/空段落时 InsertTextInRun 会抛 InvalidOperationException，
+            // 退化为「在光标处插入文本范围」，保证片段/AI 补全永远不会崩掉编辑器。
+            caret.InsertTextInRun(text);
+        }
+        catch (InvalidOperationException)
+        {
+            new TextRange(caret, caret).Text = text;
+        }
         Editor.Focus();
         ScheduleHighlight();
     }
@@ -245,10 +270,9 @@ public class ExampleEvents {
         try
         {
             var doc = Editor.Document;
-            string text = new TextRange(doc.ContentStart, doc.ContentEnd).Text;
+            string text = GetRawText();
             if (text.Length > 300_000) { _highlighting = false; return; }   // 超大文件不高亮
-            string norm = text.Replace("\r\n", "\n");
-            ApplyTokens(doc, norm);
+            ApplyTokens(doc, text);
         }
         catch { /* 高亮失败不影响编辑 */ }
         finally { _highlighting = false; }
@@ -339,8 +363,6 @@ public class ExampleEvents {
             if (line.Length == 0 || line.StartsWith("//") || line.StartsWith("*") || line.StartsWith("@")) continue;
             if (line.StartsWith("package ") && !line.EndsWith(";")) errors.Add($"第 {i + 1} 行：package 语句缺少分号。");
             if (Regex.IsMatch(line, @"\bclass\s+\w+\s*$")) errors.Add($"第 {i + 1} 行：class 声明后应有 '{{'。");
-            if (line.EndsWith(");") == false && line.EndsWith("(") && line.Length > 3 && !line.Contains("comment"))
-            { /* 忽略换行续行 */ }
         }
         ErrorList.ItemsSource = errors;
         ErrorSummary.Text = errors.Count == 0 ? "✔ 无静态检查问题" : $"⚠ {errors.Count} 个提示";
@@ -448,7 +470,8 @@ public class ExampleEvents {
         string kw = FindBox.Text ?? "";
         if (kw.Length > 0)
         {
-            string text = GetText();
+            // 与 SelectFindOffset 共用同一套偏移基准：必须用原文（含 "\r\n"），否则长文件会错行
+            string text = GetRawText();
             int i = 0;
             while ((i = text.IndexOf(kw, i, StringComparison.OrdinalIgnoreCase)) >= 0)
             {
@@ -721,8 +744,10 @@ public class ExampleEvents {
         string dir = p?.ProjectDir ?? Directory.GetCurrentDirectory();
         try
         {
-            // 后台执行：git 偶发挂起（网络/凭据弹窗）时不再冻结整个界面
-            string output = await Task.Run(() =>
+            // 后台执行：git 偶发挂起（网络/凭据弹窗）时不再冻结整个界面。
+            // 必须「先异步读 stdout/stderr，再 WaitForExitAsync」：原实现同步 ReadToEnd 会一直阻塞到
+            // 进程退出，10 秒超时永远走不到，stderr 写满管道时还会互相等待成死锁。
+            string output = await Task.Run(async () =>
             {
                 var psi = new ProcessStartInfo("git", args)
                 {
@@ -732,13 +757,24 @@ public class ExampleEvents {
                 };
                 using var proc = Process.Start(psi);
                 if (proc == null) throw new InvalidOperationException("无法启动 git");
-                string outText = proc.StandardOutput.ReadToEnd();
-                string errText = proc.StandardError.ReadToEnd();
-                if (!proc.WaitForExit(10000))
+
+                var outTask = proc.StandardOutput.ReadToEndAsync();
+                var errTask = proc.StandardError.ReadToEndAsync();
+
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                try
                 {
-                    try { proc.Kill(true); } catch { }
-                    throw new TimeoutException("git 10 秒内无响应，已终止（请检查网络或凭据配置）");
+                    await proc.WaitForExitAsync(timeout.Token);
                 }
+                catch (OperationCanceledException)
+                {
+                    try { proc.Kill(entireProcessTree: true); } catch { }
+                    throw new TimeoutException("git 15 秒内无响应，已终止（请检查网络或凭据配置）");
+                }
+
+                string outText = "", errText = "";
+                try { outText = await outTask; } catch { /* 进程已被终止，读取可能失败 */ }
+                try { errText = await errTask; } catch { }
                 return outText + errText;
             });
             CodeStatus.Text = string.IsNullOrWhiteSpace(output) ? $"git {args} 完成（无输出）。" : output.Trim();

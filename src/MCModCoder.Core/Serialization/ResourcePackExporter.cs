@@ -28,7 +28,9 @@ public static class ResourcePackExporter
         var meta = Path.Combine(outputRoot, "pack.mcmeta");
         File.WriteAllText(meta, $$"""{ "pack": { "pack_format": {{packFormat}}, "description": "由MC模组代码工作台生成的资源包" } }""");
         written.Add(meta);
-        File.WriteAllBytes(Path.Combine(outputRoot, "pack.png"), WriteablePngPlaceholder());
+        var icon = Path.Combine(outputRoot, "pack.png");
+        File.WriteAllBytes(icon, WriteablePngPlaceholder());
+        written.Add(icon);
 
         string assets = Path.Combine(outputRoot, "assets", nameSpace);
         var assetsFull = Path.GetFullPath(assets);
@@ -43,8 +45,10 @@ public static class ResourcePackExporter
             File.WriteAllBytes(pngPath, png);
             written.Add(pngPath);
 
-            // 物品自动生成 item 模型（16×16 视为物品；其余不生成，由 blockModels 提供）
-            if ((rel.StartsWith("item/") || rel.StartsWith("block/") && blockModels == null) && rel.LastIndexOf('/') > 0)
+            // item 图标总是补一个 item/generated 模型；方块纹理在调用方未显式提供模型时才自动补 cube_all。
+            // 原写法 `a || b && c` 的优先级把 blockModels==null 只绑到 block/ 分支，与注释语义不一致。
+            bool autoModel = rel.StartsWith("item/") || (blockModels == null && rel.StartsWith("block/"));
+            if (autoModel && rel.LastIndexOf('/') > 0)
             {
                 var name = Path.GetFileNameWithoutExtension(rel);
                 var modelPath = Path.GetFullPath(Path.Combine(assets, "models", rel.Replace('/', Path.DirectorySeparatorChar) + ".json"));
