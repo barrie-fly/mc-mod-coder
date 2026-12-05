@@ -6,6 +6,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Media.Media3D;
 using Microsoft.Win32;
 using MCModCoder.Core;
+using MCModCoder.Core.IO;
 using MCModCoder.Core.Models;
 using MCModCoder.Core.Services;
 
@@ -183,7 +184,7 @@ public partial class ShaderView : UserControl
             if (safe.Length == 0) safe = "MyShader";
             Directory.CreateDirectory(dir);
             var file = Path.Combine(dir, safe + ".mcshader.json");
-            File.WriteAllText(file, System.Text.Json.JsonSerializer.Serialize(Collect(),
+            SafeFile.WriteAllText(file, System.Text.Json.JsonSerializer.Serialize(Collect(),
                 new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
             AppContext.SetStatus($"光影配置已保存：{file}");
         }

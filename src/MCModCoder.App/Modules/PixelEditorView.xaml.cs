@@ -80,31 +80,40 @@ public partial class PixelEditorView : UserControl
     // ================= 合成 =================
     private void RebuildComposite() => ComposeRegion(new(0, 0, _w, _h));
 
-    private void ComposeRegion(Int32Rect r)
+    /// <summary>
+    /// 只重算指定区域并写回合成图；refreshChrome=false 时跳过网格/预览重建
+    /// （绘制过程中每次鼠标移动都重建整套 WPF 预览会明显掉帧）。
+    /// </summary>
+    private void ComposeRegion(Int32Rect r, bool refreshChrome = true)
     {
         r = ClampRect(r);
         if (r.Width <= 0 || r.Height <= 0) return;
         if (_composite == null || _composite.PixelWidth != _w || _composite.PixelHeight != _h)
+        {
             _composite = MakeBitmap(_w, _h);
+            CanvasImage.Source = _composite;   // 只在重建画布时绑定一次；之后 WritePixels 自动失效重绘
+            CanvasImage.Width = _w * ZoomSlider.Value;
+            CanvasImage.Height = _h * ZoomSlider.Value;
+        }
 
-        int stride = _w * 4;
         var dst = new int[r.Width * r.Height];
-        // 透明底
-        for (int i = 0; i < dst.Length; i++) dst[i] = 0;
+        var src = new int[r.Width * r.Height];
+        var region = new Int32Rect(r.X, r.Y, r.Width, r.Height);
 
         foreach (var layer in _layers)
         {
             if (!layer.Visible || layer.Opacity <= 0) continue;
-            var srcFull = ReadPixels(layer.Bitmap);
+            // 只取当前区域的像素，避免每次绘制都整层拷贝
+            layer.Bitmap.CopyPixels(region, src, r.Width * 4, 0);
             int oa = (int)(layer.Opacity * 255);
             for (int y = 0; y < r.Height; y++)
                 for (int x = 0; x < r.Width; x++)
                 {
-                    int sx = (r.X + x) + (r.Y + y) * _w;
-                    int a = (byte)(srcFull[sx] >> 24) * oa / 255;
+                    int si = x + y * r.Width;
+                    int a = (byte)(src[si] >> 24) * oa / 255;
                     if (a == 0) continue;
-                    int sb = srcFull[sx] & 0xFF, sg = (srcFull[sx] >> 8) & 0xFF, sr = (srcFull[sx] >> 16) & 0xFF;
-                    int di = x + y * r.Width;
+                    int sb = src[si] & 0xFF, sg = (src[si] >> 8) & 0xFF, sr = (src[si] >> 16) & 0xFF;
+                    int di = si;
                     int db = dst[di] & 0xFF, dg = (dst[di] >> 8) & 0xFF, dr = (dst[di] >> 16) & 0xFF, da = dst[di] >> 24;
                     int outA = a + da * (255 - a) / 255;
                     int outR = outA == 0 ? 0 : (sr * a + dr * da * (255 - a) / 255) / outA;
@@ -113,13 +122,13 @@ public partial class PixelEditorView : UserControl
                     dst[di] = (outA << 24) | (outR << 16) | (outG << 8) | outB;
                 }
         }
-        _composite.WritePixels(new Int32Rect(r.X, r.Y, r.Width, r.Height), dst, r.Width * 4, 0);
+        _composite.WritePixels(region, dst, r.Width * 4, 0);
 
-        CanvasImage.Source = _composite;
-        CanvasImage.Width = _w * ZoomSlider.Value;
-        CanvasImage.Height = _h * ZoomSlider.Value;
-        DrawGridOverlay();
-        RenderPreview();
+        if (refreshChrome)
+        {
+            DrawGridOverlay();
+            RenderPreview();
+        }
     }
 
     private Int32Rect ClampRect(Int32Rect r)
@@ -161,6 +170,8 @@ public partial class PixelEditorView : UserControl
     }
 
     // ================= 绘制 =================
+    private int _lastPaintX = -1, _lastPaintY = -1;
+
     private void Canvas_MouseDown(object sender, MouseButtonEventArgs e)
     {
         var pos = GetPixelPos(e);
@@ -178,12 +189,16 @@ public partial class PixelEditorView : UserControl
             PushUndo();
             FloodFill(pos.Value.x, pos.Value.y);
             RebuildComposite();
+            _lastPaintX = _lastPaintY = -1;
         }
         else
         {
             PushUndo();
-            PaintAt(pos.Value.x, pos.Value.y, e.ChangedButton == MouseButton.Right || ToolEraser.IsChecked == true);
-            RebuildComposite();
+            var dirty = PaintAt(pos.Value.x, pos.Value.y,
+                e.ChangedButton == MouseButton.Right || ToolEraser.IsChecked == true);
+            _lastPaintX = pos.Value.x;
+            _lastPaintY = pos.Value.y;
+            ComposeRegion(dirty, refreshChrome: false);
         }
     }
 
@@ -192,14 +207,24 @@ public partial class PixelEditorView : UserControl
         var pos = GetPixelPos(e);
         CoordText.Text = pos == null ? "坐标：-, -" : $"坐标：{pos.Value.x}, {pos.Value.y}";
         if (!_drawing || pos == null) return;
-        PaintAt(pos.Value.x, pos.Value.y, e.RightButton == MouseButtonState.Pressed || ToolEraser.IsChecked == true);
-        RebuildComposite();
+
+        bool erase = e.RightButton == MouseButtonState.Pressed || ToolEraser.IsChecked == true;
+        // 鼠标事件可能在同一像素上重复触发，直接跳过；跨像素时补画连线，快速拖动也不断笔
+        if (pos.Value.x == _lastPaintX && pos.Value.y == _lastPaintY) return;
+        var dirty = PaintLine(_lastPaintX, _lastPaintY, pos.Value.x, pos.Value.y, erase);
+        _lastPaintX = pos.Value.x;
+        _lastPaintY = pos.Value.y;
+        ComposeRegion(dirty, refreshChrome: false);
     }
 
     private void Canvas_MouseUp(object sender, MouseButtonEventArgs e)
     {
         _drawing = false;
+        _lastPaintX = _lastPaintY = -1;
         CanvasImage.ReleaseMouseCapture();
+        // 一笔结束再统一刷新网格与手持/放置预览，避免拖动期间反复重建 WPF 元素
+        DrawGridOverlay();
+        RenderPreview();
     }
 
     private void Canvas_MouseLeave(object sender, MouseEventArgs e) => CoordText.Text = "坐标：-, -";
@@ -213,28 +238,71 @@ public partial class PixelEditorView : UserControl
         return (x, y);
     }
 
-    private void PaintAt(int cx, int cy, bool erase)
+    /// <summary>沿 Bresenham 直线逐点补画（快速拖动时鼠标事件会跳点，原来会留下断线）。</summary>
+    private Int32Rect PaintLine(int x0, int y0, int x1, int y1, bool erase)
+    {
+        if (x0 < 0 || y0 < 0) return PaintAt(x1, y1, erase);
+
+        var dirty = default(Int32Rect);
+        bool any = false;
+        int dx = Math.Abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
+        int dy = -Math.Abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
+        int err = dx + dy, steps = 0;
+
+        while (true)
+        {
+            var r = PaintAt(x0, y0, erase);
+            if (r.Width > 0 && r.Height > 0)
+            {
+                dirty = any ? UnionRect(dirty, r) : r;
+                any = true;
+            }
+            if ((x0 == x1 && y0 == y1) || ++steps > 512) break;
+
+            int e2 = 2 * err;
+            if (e2 >= dy) { err += dy; x0 += sx; }
+            if (e2 <= dx) { err += dx; y0 += sy; }
+        }
+        return any ? dirty : default;
+    }
+
+    private Int32Rect PaintAt(int cx, int cy, bool erase)
     {
         var layer = Active;
-        if (layer == null) return;
+        if (layer == null) return default;
         int size = (int)BrushSize.Value;
         int half = size / 2;
         int colorInt = erase ? 0 : (ColorToInt(_color));
         var rect = new Int32Rect(cx - half, cy - half, size, size);
         int doMirror = SymmetryX.IsChecked == true ? _w - 1 - cx - half : -1;
 
-        ApplyBrush(layer, rect, colorInt);
+        var dirty = ApplyBrush(layer, rect, colorInt);
         if (doMirror >= 0)
-            ApplyBrush(layer, new Int32Rect(doMirror, cy - half, size, size), colorInt);
+            dirty = UnionRect(dirty, ApplyBrush(layer, new Int32Rect(doMirror, cy - half, size, size), colorInt));
+        return dirty;
     }
 
-    private void ApplyBrush(PixelLayer layer, Int32Rect rect, int colorInt)
+    /// <summary>只读写笔刷覆盖的小矩形，不再整层 ReadPixels/WritePixels。</summary>
+    private Int32Rect ApplyBrush(PixelLayer layer, Int32Rect rect, int colorInt)
     {
-        int[] px = ReadPixels(layer.Bitmap);
-        for (int y = Math.Max(0, rect.Y); y < Math.Min(_h, rect.Y + rect.Height); y++)
-            for (int x = Math.Max(0, rect.X); x < Math.Min(_w, rect.X + rect.Width); x++)
-                px[y * _w + x] = colorInt;
-        layer.Bitmap.WritePixels(new Int32Rect(0, 0, _w, _h), px, _w * 4, 0);
+        rect = ClampRect(rect);
+        if (rect.Width <= 0 || rect.Height <= 0) return default;
+
+        var px = new int[rect.Width * rect.Height];
+        layer.Bitmap.CopyPixels(rect, px, rect.Width * 4, 0);
+        Array.Fill(px, colorInt);
+        layer.Bitmap.WritePixels(rect, px, rect.Width * 4, 0);
+        return rect;
+    }
+
+    private static Int32Rect UnionRect(Int32Rect a, Int32Rect b)
+    {
+        if (a.Width <= 0 || a.Height <= 0) return b;
+        if (b.Width <= 0 || b.Height <= 0) return a;
+        int x0 = Math.Min(a.X, b.X), y0 = Math.Min(a.Y, b.Y);
+        int x1 = Math.Max(a.X + a.Width, b.X + b.Width);
+        int y1 = Math.Max(a.Y + a.Height, b.Y + b.Height);
+        return new Int32Rect(x0, y0, x1 - x0, y1 - y0);
     }
 
     private void FloodFill(int sx, int sy)

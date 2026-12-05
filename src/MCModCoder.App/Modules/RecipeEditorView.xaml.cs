@@ -6,6 +6,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using MCModCoder.Core.Models;
+using MCModCoder.Core.IO;
 using MCModCoder.Core.Serialization;
 using MCModCoder.Core.Validation;
 
@@ -508,7 +509,7 @@ public partial class RecipeEditorView : UserControl
         if (dlg.ShowDialog() != true) return;
         try
         {
-            File.WriteAllText(dlg.FileName, RecipeJsonSerializer.ToDatapackJson(_current));
+            SafeFile.WriteAllText(dlg.FileName, RecipeJsonSerializer.ToDatapackJson(_current), backup: false);
         }
         catch (Exception ex)
         {
@@ -575,7 +576,7 @@ public partial class RecipeEditorView : UserControl
                     ["app"] = new JsonObject { ["category"] = it.Recipe.Category, ["description"] = it.Recipe.Description },
                     ["recipe"] = JsonNode.Parse(RecipeJsonSerializer.ToDatapackJson(it.Recipe))
                 };
-                File.WriteAllText(Path.Combine(dir, path + ".json"), wrapper.ToJsonString(new() { WriteIndented = true }));
+                SafeFile.WriteAllText(Path.Combine(dir, path + ".json"), wrapper.ToJsonString(new() { WriteIndented = true }), backup: false);
                 saved++;
             }
             catch { failed++; }

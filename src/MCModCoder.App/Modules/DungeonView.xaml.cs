@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
+using MCModCoder.Core.IO;
 using Microsoft.Win32;
 using MCModCoder.Core.Models;
 using MCModCoder.Core.Services;
@@ -387,7 +388,7 @@ public partial class DungeonView : UserControl
             // 自动命名：同名地牢自动追加序号，避免静默覆盖
             var uniqueName = AutoNaming.EnsureUnique(dir, safe, ".mcdungeon.json");
             var file = System.IO.Path.Combine(dir, uniqueName + ".mcdungeon.json");
-            File.WriteAllText(file, System.Text.Json.JsonSerializer.Serialize(_graph,
+            SafeFile.WriteAllText(file, System.Text.Json.JsonSerializer.Serialize(_graph,
                 new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
             AppContext.SetStatus(uniqueName == safe
                 ? $"地牢已保存：{file}"

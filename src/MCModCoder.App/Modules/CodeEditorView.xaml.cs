@@ -8,6 +8,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using MCModCoder.Core.Models;
+using MCModCoder.Core.IO;
 using MCModCoder.Core.Services;
 using Microsoft.Win32;
 
@@ -686,7 +687,7 @@ public class ExampleEvents {
         }
         try
         {
-            File.WriteAllText(_filePath, GetText());
+            SafeFile.WriteAllText(_filePath, GetText(), backup: false);
         }
         catch (Exception ex)
         {

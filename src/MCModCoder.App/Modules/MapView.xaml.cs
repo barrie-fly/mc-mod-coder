@@ -5,6 +5,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
+using MCModCoder.Core.IO;
 using Microsoft.Win32;
 using MCModCoder.Core;
 using MCModCoder.Core.Models;
@@ -202,7 +203,7 @@ public static class MapSerializer
     private static readonly System.Text.Json.JsonSerializerOptions Opts = new() { WriteIndented = true };
 
     public static void Save(TerrainMap m, string file) =>
-        File.WriteAllText(file, System.Text.Json.JsonSerializer.Serialize(m, Opts));
+        SafeFile.WriteAllText(file, System.Text.Json.JsonSerializer.Serialize(m, Opts));
 
     public static TerrainMap? Load(string file)
     {

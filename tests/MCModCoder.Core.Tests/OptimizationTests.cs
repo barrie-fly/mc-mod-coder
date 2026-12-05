@@ -134,6 +134,42 @@ public class OptimizationTests
         Assert.Empty(WorkspaceSearch.Search(null, "  ", 10));
     }
 
+    // ---------- 原子写入 ----------
+
+    [Fact]
+    public void 安全写入_保留上一版备份且不留tmp()
+    {
+        var dir = TestSupport.CreateTempDir();
+        try
+        {
+            var file = Path.Combine(dir, "save.json");
+            MCModCoder.Core.IO.SafeFile.WriteAllText(file, "v1");
+            MCModCoder.Core.IO.SafeFile.WriteAllText(file, "v2");
+
+            Assert.Equal("v2", File.ReadAllText(file));
+            Assert.Equal("v1", File.ReadAllText(file + ".bak"));
+            Assert.False(File.Exists(file + ".tmp"));
+        }
+        finally { TestSupport.DeleteTempDir(dir); }
+    }
+
+    [Fact]
+    public void 安全写入_关闭备份时只原子覆盖()
+    {
+        var dir = TestSupport.CreateTempDir();
+        try
+        {
+            var file = Path.Combine(dir, "code.java");
+            MCModCoder.Core.IO.SafeFile.WriteAllText(file, "class A {}", backup: false);
+            MCModCoder.Core.IO.SafeFile.WriteAllText(file, "class B {}", backup: false);
+
+            Assert.Equal("class B {}", File.ReadAllText(file));
+            Assert.False(File.Exists(file + ".bak"));
+            Assert.False(File.Exists(file + ".tmp"));
+        }
+        finally { TestSupport.DeleteTempDir(dir); }
+    }
+
     // ---------- 辅助 ----------
 
     private static byte[] MakeBody(int size)

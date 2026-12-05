@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using MCModCoder.Core.IO;
 
 namespace MCModCoder.Core.Remote;
 
@@ -171,8 +172,8 @@ public static class ImportManager
                 }).ToList();
             }
             Directory.CreateDirectory(dir);
-            File.WriteAllText(Path.Combine(dir, "downloads.json"), JsonSerializer.Serialize(taskRecords, JsonOpts));
-            File.WriteAllText(Path.Combine(dir, "imports.json"), JsonSerializer.Serialize(packRecords, JsonOpts));
+            SafeFile.WriteAllText(Path.Combine(dir, "downloads.json"), JsonSerializer.Serialize(taskRecords, JsonOpts), backup: false);
+            SafeFile.WriteAllText(Path.Combine(dir, "imports.json"), JsonSerializer.Serialize(packRecords, JsonOpts), backup: false);
         }
         catch { }
     }

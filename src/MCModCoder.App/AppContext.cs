@@ -1,4 +1,5 @@
 using MCModCoder.Core.Models;
+using MCModCoder.Core.IO;
 using System.IO;
 
 namespace MCModCoder;
@@ -96,9 +97,9 @@ public static class AppContext
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(RecentFile)!);
-            File.WriteAllText(RecentFile, System.Text.Json.JsonSerializer.Serialize(
+            SafeFile.WriteAllText(RecentFile, System.Text.Json.JsonSerializer.Serialize(
                 RecentProjects.Select(r => new RecentEntry { Name = r.Name, Path = r.Path }).ToList(),
-                new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+                new System.Text.Json.JsonSerializerOptions { WriteIndented = true }), backup: false);
         }
         catch { }
     }
