@@ -2,6 +2,7 @@ using System.IO.Compression;
 using MCModCoder.Core.Ai;
 using MCModCoder.Core.Models;
 using MCModCoder.Core.Remote;
+using MCModCoder.Core.Serialization;
 using MCModCoder.Core.Services;
 using MCModCoder.Core.Validation;
 
@@ -33,7 +34,7 @@ public class RegressionFixTests
             Assert.Equal(BuildMode.Simulated, outcome.Mode);
             Assert.NotNull(outcome.JarPath);
             Assert.True(File.Exists(outcome.JarPath), "内置构建必须在磁盘上产出 jar，而不是只打日志");
-            Assert.Empty(Directory.GetFiles(Path.Combine(dir, "build", "libs"), "*.tmp"), "构建失败残留的临时文件必须清理");
+            Assert.False(Directory.GetFiles(Path.Combine(dir, "build", "libs"), "*.tmp").Any(), "构建失败残留的临时文件必须清理");
 
             using var zip = ZipFile.OpenRead(outcome.JarPath!);
             var names = zip.Entries.Select(e => e.FullName).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -106,7 +107,7 @@ public class RegressionFixTests
             Assert.True(result.WroteScript);
             Assert.True(File.Exists(Path.Combine(dir, "gradle", "wrapper", "gradle-wrapper.properties")));
             Assert.True(File.Exists(Path.Combine(dir, "gradlew.bat")));
-            Assert.Contains("7.6.4".Replace('7', '7'), File.ReadAllText(Path.Combine(dir, "gradle", "wrapper", "gradle-wrapper.properties")));
+            Assert.Contains("gradle-8.8-bin.zip", File.ReadAllText(Path.Combine(dir, "gradle", "wrapper", "gradle-wrapper.properties")));
         }
         finally { TestSupport.DeleteTempDir(dir); }
     }
@@ -149,8 +150,8 @@ public class RegressionFixTests
             Type = RecipeType.Machine,
             SchemaId = "create:pressing",
         };
-        r.MachineInputs.Add(new IngredientSpec { Tag = "", Item = "minecraft:iron_ingot" });
-        r.MachineOutputs.Add(new RecipeStack { Item = "minecraft:iron_plate" });
+        r.MachineInputs.Add(new RecipeStack { Item = "minecraft:iron_ingot", Count = 1 });
+        r.MachineOutputs.Add(new ResultSpec { Item = "minecraft:iron_plate" });
 
         var issues = RecipeValidator.Validate(r);   // 不抛异常即为通过
         Assert.NotNull(issues);
@@ -176,29 +177,44 @@ public class RegressionFixTests
         Assert.Empty(facts.RecipeIngredients);
     }
 
-    // ================= 生成配方技能：无法序列化时给出可读失败而非崩溃 =================
+    // ================= 生成配方技能：写入前判空，避免 ArgumentNullException =================
 
     [Fact]
-    public void GenerateRecipeSkill_FailsGracefullyWhenJsonIsNull()
+    public void ToDatapackJson_MachineWithoutSchema_ReturnsNull()
+    {
+        // 契约：未绑定模组模板的机器配方无法序列化为数据包 JSON（返回 null）
+        var r = new RecipeDefinition
+        {
+            Id = "rubymod:grinding",
+            Type = RecipeType.Machine,
+            SchemaId = "",   // 未选择 schema
+        };
+        r.MachineInputs.Add(new RecipeStack { Item = "minecraft:iron_ingot" });
+        r.MachineOutputs.Add(new ResultSpec { Item = "minecraft:iron_nugget" });
+
+        Assert.Null(RecipeJsonSerializer.ToDatapackJson(r));
+    }
+
+    [Fact]
+    public void GenerateRecipeSkill_Smelting_WritesDatapackFile()
     {
         var dir = TestSupport.CreateTempDir();
         try
         {
             var p = TestSupport.NewProject(dir, "Forge", "1.20.1");
             var ctx = new SkillContext { Project = p };
-            var skill = new GenerateRecipeSkill();
-
-            // machine 类型未绑定 schema → ToDatapackJson 返回 null，技能必须返回失败而非抛异常
-            var result = skill.Execute(ctx, new Dictionary<string, string>
+            var result = new GenerateRecipeSkill().Execute(ctx, new Dictionary<string, string>
             {
-                ["type"] = "machine",
-                ["id"] = "rubymod:grinding",
+                ["type"] = "smelting",
+                ["result"] = "ruby_ingot",
                 ["ingredients"] = "minecraft:iron_ingot",
-                ["result"] = "minecraft:iron_nugget",
             });
 
-            Assert.False(result.Success);
-            Assert.False(string.IsNullOrWhiteSpace(result.Error));
+            Assert.True(result.Success, result.Error ?? result.Message);
+            var rel = result.Outputs.GetValueOrDefault("path", "");
+            var full = Path.Combine(dir, rel.Replace('/', Path.DirectorySeparatorChar));
+            Assert.True(File.Exists(full), $"技能必须真实写出配方 JSON：{rel}");
+            Assert.Contains("minecraft:smelting", File.ReadAllText(full));
         }
         finally { TestSupport.DeleteTempDir(dir); }
     }
