@@ -270,14 +270,26 @@ public static class WorkspaceSearch
         catch { /* 文件占用或读取失败，忽略 */ }
     }
 
+    /// <summary>定位路径的"根锚点"（workspace / src），用于把绝对路径裁成便于阅读的相对路径</summary>
+    private static readonly string[] PathAnchors = { "workspace", "src" };
+
     private static string Relative(string fullPath)
     {
         try
         {
-            int idx = fullPath.IndexOf("workspace", StringComparison.OrdinalIgnoreCase);
-            if (idx > 0) return fullPath[idx..].Replace('\\', '/');
-            idx = fullPath.IndexOf("src", StringComparison.OrdinalIgnoreCase);
-            if (idx > 0) return fullPath[idx..].Replace('\\', '/');
+            // 按"路径段"匹配而不是裸子串：旧实现用 IndexOf("src")，
+            // 会把 D:\mysrc\... / D:\myworkspace2\... 里的片段当成根目录，
+            // 也可能命中文件名中的 src，导致显示的相对路径错位。
+            var parts = fullPath.Replace('/', '\\').Split('\\', StringSplitOptions.RemoveEmptyEntries);
+            foreach (var anchor in PathAnchors)
+            {
+                for (int i = 0; i < parts.Length; i++)
+                {
+                    if (!string.Equals(parts[i], anchor, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (i == parts.Length - 1) break;   // 锚点正好是末段（无后续路径）→ 退回文件名
+                    return string.Join('/', parts[i..]);
+                }
+            }
         }
         catch { }
         return Path.GetFileName(fullPath);

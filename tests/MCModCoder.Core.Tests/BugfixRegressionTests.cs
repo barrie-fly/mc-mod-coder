@@ -624,6 +624,70 @@ public class BugfixRegressionTests
     }
 
     [Fact]
+    public void MachineRecipe_TagIngredient_ExportsWithoutHashPrefix()
+    {
+        // 内部模型统一把标签存成 "#minecraft:planks"，但数据包/模组 schema 的 "tag"
+        // 字段只接受不带 # 的资源位置。旧实现 StackJson 直接写出带 # 的值，
+        // 导致 Create/Mekanism/Thermal 等机器配方在游戏里匹配不到任何物品。
+        var r = new RecipeDefinition
+        {
+            Id = "test:tag_crushing",
+            Type = RecipeType.Machine,
+            SchemaId = "create:crushing",
+            ProcessTime = 100,
+            MachineInputs =
+            {
+                new RecipeStack { Tag = "#minecraft:planks", Count = 1 },
+                new RecipeStack { Tag = "#forge:ores/iron", Count = 2 },
+            },
+            MachineOutputs = { new ResultSpec { Item = "create:iron_dust", Count = 1 } }
+        };
+
+        var json = RecipeJsonSerializer.ToDatapackJson(r);
+        Assert.NotNull(json);
+
+        // 导出的 "tag" 字段不得带 # 前缀
+        Assert.DoesNotContain("#minecraft:planks", json);
+        Assert.DoesNotContain("#forge:ores/iron", json);
+        Assert.Contains("\"tag\":\"minecraft:planks\"", json!.Replace(" ", ""));
+        Assert.Contains("\"tag\":\"forge:ores/iron\"", json.Replace(" ", ""));
+
+        // 重新解析后内部表示应恢复成带 # 的形式（往返对称）
+        var back = RecipeJsonSerializer.FromJson(r.Id, json);
+        Assert.NotNull(back);
+        Assert.Equal(2, back!.MachineInputs.Count);
+        Assert.Equal("#minecraft:planks", back.MachineInputs[0].Tag);
+        Assert.Equal("#forge:ores/iron", back.MachineInputs[1].Tag);
+    }
+
+    [Fact]
+    public void VanillaShapeless_TagIngredient_ExportsWithoutHashPrefix()
+    {
+        // 与上面同源的缺陷：无序合成走 IngJson 已正确去 #，此处锁定两种路径行为一致。
+        var r = new RecipeDefinition
+        {
+            Id = "test:tag_shapeless",
+            Type = RecipeType.CraftingShapeless,
+            ShapelessIngredients =
+            {
+                new IngredientSpec { Tag = "#minecraft:planks" },
+                new IngredientSpec { Item = "minecraft:stick" },
+            },
+            Result = new ResultSpec { Item = "minecraft:crafting_table", Count = 1 }
+        };
+
+        var json = RecipeJsonSerializer.ToDatapackJson(r);
+        Assert.NotNull(json);
+        Assert.DoesNotContain("#minecraft:planks", json);
+        Assert.Contains("minecraft:planks", json);
+
+        var back = RecipeJsonSerializer.FromJson(r.Id, json!);
+        Assert.NotNull(back);
+        Assert.Equal(2, back!.ShapelessIngredients.Count);
+        Assert.Equal("#minecraft:planks", back.ShapelessIngredients[0].Tag);
+    }
+
+    [Fact]
     public void MekanismRecipe_WritesNestedInputOutputShape()
     {
         var r = new RecipeDefinition
@@ -1044,6 +1108,135 @@ public class BugfixRegressionTests
 
         Assert.True(RedstoneGrid.IsDirectional(SimBlock.ObserverWest));
         Assert.False(RedstoneGrid.IsDirectional(SimBlock.Wire));
+    }
+
+    // ================= 代码格式化 =================
+
+    [Fact]
+    public void FormatCode_IndentsNestedBlocks()
+    {
+        string src = "public class A {\npublic void f() {\nint x = 1;\n}\n}\n";
+        string outp = CodeAssist.FormatCode(src);
+
+        var lines = outp.TrimEnd().Split('\n');
+        Assert.Equal("public class A {", lines[0]);
+        Assert.Equal("    public void f() {", lines[1]);
+        Assert.Equal("        int x = 1;", lines[2]);
+        Assert.Equal("    }", lines[3]);
+        Assert.Equal("}", lines[4]);
+    }
+
+    [Fact]
+    public void FormatCode_BracesInsideStringAndLineComment_DoNotShiftIndent()
+    {
+        // 旧实现用 line.EndsWith("{") 判定缩进，字符串/注释里的花括号会把后续缩进带偏：
+        // "String s = \"{\";" 与 "int y = 2; // }" 都会误判。
+        string src = "void f() {\nString s = \"{\";\nint y = 2; // }\nif (y > 0) {\ny++;\n}\n}\n";
+        string outp = CodeAssist.FormatCode(src);
+        var lines = outp.TrimEnd().Split('\n');
+
+        Assert.Equal("void f() {", lines[0]);
+        Assert.Equal("    String s = \"{\";", lines[1]);
+        Assert.Equal("    int y = 2; // }", lines[2]);
+        Assert.Equal("    if (y > 0) {", lines[3]);
+        Assert.Equal("        y++;", lines[4]);
+        Assert.Equal("    }", lines[5]);
+        Assert.Equal("}", lines[6]);
+    }
+
+    [Fact]
+    public void FormatCode_BlockCommentSpanningLines_KeepsIndentStable()
+    {
+        string src = "class A {\n/* start {\nstill comment }\nend */\nint x;\n}\n";
+        string outp = CodeAssist.FormatCode(src);
+        var lines = outp.TrimEnd().Split('\n');
+
+        Assert.Equal("class A {", lines[0]);
+        Assert.Equal("    /* start {", lines[1]);
+        Assert.Equal("    still comment }", lines[2]);
+        Assert.Equal("    end */", lines[3]);
+        Assert.Equal("    int x;", lines[4]);   // 块注释内的 { } 不得改变缩进
+        Assert.Equal("}", lines[5]);
+    }
+
+    [Fact]
+    public void FormatCode_ElseOnClosingBraceLine_KeepsSingleLevelDedent()
+    {
+        string src = "void f() {\nif (a) {\nb();\n} else {\nc();\n}\n}\n";
+        string outp = CodeAssist.FormatCode(src);
+        var lines = outp.TrimEnd().Split('\n');
+
+        Assert.Equal("void f() {", lines[0]);
+        Assert.Equal("    if (a) {", lines[1]);
+        Assert.Equal("        b();", lines[2]);
+        Assert.Equal("    } else {", lines[3]);
+        Assert.Equal("        c();", lines[4]);
+        Assert.Equal("    }", lines[5]);
+        Assert.Equal("}", lines[6]);
+    }
+
+    [Fact]
+    public void FormatCode_SwitchCaseLabels_OutdentOneLevel()
+    {
+        string src = "void f() {\nswitch (x) {\ncase 1:\nfoo();\nbreak;\ndefault:\nbar();\n}\n}\n";
+        string outp = CodeAssist.FormatCode(src);
+        var lines = outp.TrimEnd().Split('\n');
+
+        Assert.Equal("void f() {", lines[0]);
+        Assert.Equal("    switch (x) {", lines[1]);
+        Assert.Equal("    case 1:", lines[2]);
+        Assert.Equal("        foo();", lines[3]);
+        Assert.Equal("        break;", lines[4]);
+        Assert.Equal("    default:", lines[5]);
+        Assert.Equal("        bar();", lines[6]);
+        Assert.Equal("    }", lines[7]);
+        Assert.Equal("}", lines[8]);
+    }
+
+    [Fact]
+    public void FormatCode_UnbalancedInput_DoesNotThrowOrProduceBlankPadding()
+    {
+        // 用户正在输入时括号必然短暂不配对：格式化不能抛异常，也不能产生纯空格行/负缩进
+        foreach (var src in new[] { "}}}}\nint x;\n", "{{{{\nint x;\n", "", "\n\n\n", "class A { }" })
+        {
+            var ex = Record.Exception(() => CodeAssist.FormatCode(src));
+            Assert.Null(ex);
+
+            foreach (var line in CodeAssist.FormatCode(src).Split('\n'))
+            {
+                // 不得出现"只有空白字符"的行（缩进写了但没内容）
+                Assert.False(line.Length > 0 && line.Trim().Length == 0, "格式化结果出现只有空白的行");
+                // 不得出现行尾空白
+                Assert.Equal(line.TrimEnd(), line);
+            }
+        }
+    }
+
+    // ================= 静态检查误报 =================
+
+    [Fact]
+    public void JsonSuggestion_UrlInValue_DoesNotReportCommentWarning()
+    {
+        // 旧实现用 code.Contains("//") 判断注释，"https://..." 会被误报为"JSON 不支持注释"
+        string json = """
+        {
+          "mod": {
+            "homepage": "https://example.com/my-mod",
+            "issues": "https://github.com/me/mod/issues"
+          }
+        }
+        """;
+        var tips = DevAssistant.GetSuggestions(json, "mods.toml.json", null);
+        Assert.DoesNotContain(tips, t => t.Title.Contains("注释", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void JsonSuggestion_RealLineComment_StillReported()
+    {
+        // 修复误报后必须仍然抓得到真正的 // 注释
+        string json = "{\n  // 这是注释\n  \"a\": 1\n}\n";
+        var tips = DevAssistant.GetSuggestions(json, "recipe.json", null);
+        Assert.Contains(tips, t => t.Title.Contains("注释", StringComparison.Ordinal));
     }
 
     private sealed class OneShot : IEnumerable<LogEntry>

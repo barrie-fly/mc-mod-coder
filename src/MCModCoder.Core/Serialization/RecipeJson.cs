@@ -19,11 +19,16 @@ internal static class RecipeJson
         catch { return null; }
     }
 
-    /// <summary>{ "item": ... } / { "tag": "#..." }（+ 可选 count）</summary>
+    /// <summary>
+    /// { "item": ... } / { "tag": ... }（+ 可选 count）。
+    /// 内部模型统一把标签存成 "#namespace:path"（便于 UI 区分物品与标签），
+    /// 但 MC 数据包与各模组 schema 的 "tag" 字段只接受不带 # 的资源位置，
+    /// 因此导出时必须剥掉前缀——否则写出的配方在游戏里匹配不到任何物品。
+    /// </summary>
     public static JsonObject StackJson(RecipeStack stack, bool withCount = true)
     {
         var obj = new JsonObject();
-        if (!string.IsNullOrEmpty(stack.Tag)) obj["tag"] = stack.Tag;
+        if (!string.IsNullOrEmpty(stack.Tag)) obj["tag"] = stack.Tag.TrimStart('#');
         else obj["item"] = stack.Item ?? "minecraft:air";
         if (withCount && stack.Count != 1) obj["count"] = Math.Max(1, stack.Count);
         return obj;

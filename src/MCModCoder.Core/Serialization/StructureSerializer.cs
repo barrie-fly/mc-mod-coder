@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using MCModCoder.Core.IO;
 using MCModCoder.Core.Models;
 
 namespace MCModCoder.Core.Serialization;
@@ -16,10 +17,9 @@ public static class StructureSerializer
     public static void Save(StructureData s, string file)
     {
         var json = JsonSerializer.Serialize(s, Opts);
-        // 临时文件 + 替换：写入中断不会损坏已有存档
-        var tmp = file + ".tmp";
-        File.WriteAllText(tmp, json);
-        File.Move(tmp, file, true);
+        // 统一走 SafeFile：临时文件带唯一后缀 + 失败自动清理，
+        // 与其它模块（项目文件/下载历史/配方库）保持同一套原子写盘语义。
+        SafeFile.WriteAllText(file, json);
     }
 
     public static StructureData? Load(string file)

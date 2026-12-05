@@ -159,7 +159,8 @@ public partial class ShaderView : UserControl
         if (dlg.ShowDialog() != true) return;
         try
         {
-            File.WriteAllText(dlg.FileName, Collect().ToGlsl());
+            // 用户可能覆盖已有文件：走原子写，避免写到一半崩溃留下半截 GLSL
+            SafeFile.WriteAllText(dlg.FileName, Collect().ToGlsl(), backup: false);
             AppContext.SetStatus($"GLSL 光影配置已导出：{dlg.FileName}");
         }
         catch (Exception ex)

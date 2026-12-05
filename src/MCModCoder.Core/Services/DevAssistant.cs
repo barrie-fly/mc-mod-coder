@@ -105,7 +105,8 @@ public static class DevAssistant
             if (Regex.IsMatch(code, @",\s*[}\]]"))
                 list.Add(new DevSuggestion("warn", "JSON 存在尾随逗号",
                     "数据包 JSON 不允许尾随逗号，游戏加载时会解析失败。"));
-            if (code.Contains("//"))
+            // 只认真正的注释：排除 "https://..." 这类 URL 里的双斜杠
+            if (Regex.IsMatch(code, @"(?<![:""/])//"))
                 list.Add(new DevSuggestion("warn", "JSON 不支持注释",
                     "数据包/资源包 JSON 中不能使用 // 注释，请移除。"));
         }

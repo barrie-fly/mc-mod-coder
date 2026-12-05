@@ -45,6 +45,9 @@ public partial class StructureEditorView : UserControl
             CopyInto(s);
             AppContext.SetStatus($"已接收结构「{s.Name}」（来自地牢编辑器）。");
         };
+        // 相机装置订阅的是静态逐帧事件：视图不可见时退订，避免后台空转与对象滞留
+        Loaded += (_, _) => _rig?.Attach();
+        Unloaded += (_, _) => _rig?.Detach();
     }
 
     private void CopyInto(StructureData s)
@@ -684,18 +687,34 @@ public partial class StructureEditorView : UserControl
             if (idx < 0) { _struct.Palette.Add(id); idx = _struct.Palette.Count - 1; }
             map[i] = idx;
         }
+        // 尺寸必须收敛到本编辑器的 4..64 区间：结构文件允许 1..512，
+        // 直接沿用会让画布/坐标轴跑到编辑范围外，下次点「应用尺寸」又会静默裁掉方块。
+        _struct.SizeX = Math.Clamp(Math.Max(_struct.SizeX, _clipboard.SizeX), 4, 64);
+        _struct.SizeY = Math.Clamp(Math.Max(_struct.SizeY, _clipboard.SizeY), 4, 64);
+        _struct.SizeZ = Math.Clamp(Math.Max(_struct.SizeZ, _clipboard.SizeZ), 4, 64);
+
         var merged = new Dictionary<string, int>();
+        int dropped = 0;
         foreach (var (k, v) in _clipboard.Blocks)
         {
             if (v <= 0) continue;
+            if (!TryParseKey(k, out int x, out int y, out int z) ||
+                x >= _struct.SizeX || y >= _struct.SizeY || z >= _struct.SizeZ) { dropped++; continue; }
             merged[k] = v < map.Length ? map[v] : v;
         }
         _struct.Blocks = merged;
-        _struct.SizeX = Math.Max(_struct.SizeX, _clipboard.SizeX);
-        _struct.SizeY = Math.Max(_struct.SizeY, _clipboard.SizeY);
-        _struct.SizeZ = Math.Max(_struct.SizeZ, _clipboard.SizeZ);
+
+        SizeXBox.Text = _struct.SizeX.ToString();
+        SizeYBox.Text = _struct.SizeY.ToString();
+        SizeZBox.Text = _struct.SizeZ.ToString();
+
+        UpdateSceneForSize();   // 地面/边界框/坐标轴跟随新尺寸，否则会停在旧尺寸上
         RebuildBlocks(); UpdateInfo();
-        AppContext.SetStatus("结构已粘贴（合并）。");
+        _rig?.AnimateTo(_rig.Theta, _rig.Phi, FitDistance(), StructCenter(), 600);
+
+        AppContext.SetStatus(dropped > 0
+            ? $"结构已粘贴（合并）；{dropped} 个方块超出 4..64 的编辑范围，已丢弃。"
+            : "结构已粘贴（合并）。");
     }
 
     private void ClearStruct_Click(object sender, RoutedEventArgs e)

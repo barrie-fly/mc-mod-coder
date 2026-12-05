@@ -201,31 +201,96 @@ public static class CodeAssist
         return result.Take(max).ToList();
     }
 
-    /// <summary>简易代码格式化（缩进规范）</summary>
+    /// <summary>
+    /// 简易代码格式化（缩进规范）。
+    /// 逐字符扫描区分字符串 / 字符 / 行注释 / 块注释，只有"真实代码"里的括号才影响缩进——
+    /// 否则 <c>String s = "}";</c>、<c>int x = 1; // {</c> 这类行会把后续所有行的缩进带偏。
+    /// 块注释状态跨行保持；<c>case</c> / <c>default:</c> 标签按惯例回退一级。
+    /// </summary>
     public static string FormatCode(string code)
     {
         var sb = new System.Text.StringBuilder();
         int indent = 0;
-        bool inString = false, inComment = false, inLineComment = false;
-        char prev = '\0';
-        foreach (var raw in (code ?? "").Replace("\r\n", "\n").Split('\n'))
+        bool inBlockComment = false;
+
+        foreach (var raw in (code ?? "").Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
         {
             string line = raw.Trim();
             if (line.Length == 0) { sb.Append('\n'); continue; }
 
-            bool endsBlock = line.StartsWith("}") || line.StartsWith("]") || line.StartsWith(")");
-            if (endsBlock) indent = Math.Max(0, indent - 1);
+            bool wasInBlockComment = inBlockComment;
+            var (delta, leadClose) = ScanBrackets(line, ref inBlockComment);
 
-            bool isLabelComment = line.StartsWith("//") || line.StartsWith("*") || line.StartsWith("/*");
-            if (!isLabelComment && prev != ';' && prev != '{' && prev != '\0' && !endsBlock && !inString && !inComment && !inLineComment)
-            { /* 连续语句独立成行即可 */ }
+            // switch 分支标签回退一级（内容行仍按 switch 体缩进）
+            bool caseLabel = !wasInBlockComment && !inBlockComment &&
+                             (line.StartsWith("case ", StringComparison.Ordinal) ||
+                              line.StartsWith("default:", StringComparison.Ordinal));
 
-            sb.Append(new string(' ', indent * 4)).Append(line).Append('\n');
-            if (!isLabelComment && (line.EndsWith("{") || line.EndsWith("["))) indent++;
-            if (line.EndsWith("}")) { /* 已处理 */ }
+            int emitIndent = Math.Max(0, indent - leadClose - (caseLabel ? 1 : 0));
+            sb.Append(' ', emitIndent * 4).Append(line).Append('\n');
 
-            prev = line.Length > 0 ? line[^1] : '\0';
+            indent = Math.Max(0, indent + delta);
         }
         return sb.ToString().TrimEnd() + "\n";
+    }
+
+    /// <summary>
+    /// 扫描一行真实代码的括号净变化与行首连续闭合括号数。
+    /// 只统计 <c>{ } [ ]</c>（圆括号不参与缩进，避免"只减不增"导致的缩进漂移）；
+    /// 字符串、字符字面量、行注释、块注释内的括号一律忽略。
+    /// </summary>
+    private static (int Delta, int LeadClose) ScanBrackets(string line, ref bool inBlockComment)
+    {
+        int delta = 0, leadClose = 0;
+        bool sawCode = false;          // 是否已出现非闭合括号的实义字符
+        bool inString = false, inChar = false, inLineComment = false;
+
+        for (int i = 0; i < line.Length; i++)
+        {
+            char c = line[i];
+            char next = i + 1 < line.Length ? line[i + 1] : '\0';
+
+            if (inBlockComment)
+            {
+                if (c == '*' && next == '/') { inBlockComment = false; i++; }
+                continue;
+            }
+            if (inLineComment) continue;
+            if (inString)
+            {
+                if (c == '\\') { i++; continue; }   // 跳过转义序列（\" 不会提前结束字符串）
+                if (c == '"') inString = false;
+                continue;
+            }
+            if (inChar)
+            {
+                if (c == '\\') { i++; continue; }
+                if (c == '\'') inChar = false;
+                continue;
+            }
+
+            switch (c)
+            {
+                case '/':
+                    if (next == '/') { inLineComment = true; i++; }
+                    else if (next == '*') { inBlockComment = true; i++; }
+                    else sawCode = true;
+                    break;
+                case '"': inString = true; sawCode = true; break;
+                case '\'': inChar = true; sawCode = true; break;
+                case '{': case '[':
+                    delta++;
+                    sawCode = true;
+                    break;
+                case '}': case ']':
+                    delta--;
+                    if (!sawCode) leadClose++;
+                    break;
+                default:
+                    if (!char.IsWhiteSpace(c)) sawCode = true;
+                    break;
+            }
+        }
+        return (delta, leadClose);
     }
 }

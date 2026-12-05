@@ -349,7 +349,11 @@ public partial class DungeonView : UserControl
     {
         int minX = g.Rooms.Min(r => r.X - r.W / 2) - 4, maxX = g.Rooms.Max(r => r.X + r.W / 2) + 4;
         int minY = g.Rooms.Min(r => r.Y - r.H / 2) - 4, maxY = g.Rooms.Max(r => r.Y + r.H / 2) + 4;
-        int w = maxX - minX, d = maxY - minY;
+        // 房间坐标可由用户拖动或从外部文件载入，理论上无上界。
+        // 结构尺寸必须收敛到结构编辑器/序列化器认可的 1..512，
+        // 否则会生成一个超大 StructureData：保存后被 Load 截断，或让下面的走廊步进循环卡死 UI。
+        int w = Math.Clamp(maxX - minX, 1, 512);
+        int d = Math.Clamp(maxY - minY, 1, 512);
         var palette = new List<string>
         {
             "minecraft:air",
@@ -363,6 +367,9 @@ public partial class DungeonView : UserControl
         int height = 6;
         var s = new StructureData { Name = g.Name, SizeX = w, SizeY = height, SizeZ = d, Palette = palette };
 
+        // 越界写入直接丢弃（StructureData.Set 本身不做边界检查）
+        bool InRange(int x, int z) => x >= 0 && z >= 0 && x < w && z < d;
+
         // 房间：地板 + 墙 + 火把 + 特殊物
         foreach (var room in g.Rooms)
         {
@@ -370,14 +377,17 @@ public partial class DungeonView : UserControl
             for (int x = x0; x < x0 + room.W; x++)
                 for (int z = z0; z < z0 + room.H; z++)
                 {
+                    if (!InRange(x, z)) continue;
                     s.Set(x, 0, z, floor);
                     bool border = x == x0 || z == z0 || x == x0 + room.W - 1 || z == z0 + room.H - 1;
                     if (border)
                         for (int y = 1; y <= 4; y++) s.Set(x, y, z, wall);
                     else if ((x + z) % 6 == 0) s.Set(x, 4, z, torch);
                 }
-            if (room.Kind == "spawner") s.Set(room.X - minX, 1, room.Y - minY, spawner);
-            if (room.Kind == "treasure") s.Set(room.X - minX, 1, room.Y - minY, chest);
+            if (room.Kind == "spawner" && InRange(room.X - minX, room.Y - minY))
+                s.Set(room.X - minX, 1, room.Y - minY, spawner);
+            if (room.Kind == "treasure" && InRange(room.X - minX, room.Y - minY))
+                s.Set(room.X - minX, 1, room.Y - minY, chest);
         }
 
         // 走廊：3 宽镂空 + 地板 + 顶
@@ -388,7 +398,9 @@ public partial class DungeonView : UserControl
             int ax = a.X - minX, az = a.Y - minY, bx = b.X - minX, bz = b.Y - minY;
             int hw = Math.Max(1, c.Width / 2);
             int x = ax, z = az;
-            while (x != bx || z != bz)
+            // 步进上限 = 结构对角线长度：坐标越界时不会无限游走
+            int guard = w + d + 8;
+            while ((x != bx || z != bz) && guard-- > 0)
             {
                 if (x != bx) x += Math.Sign(bx - x);
                 if (z != bz) z += Math.Sign(bz - z);
@@ -396,7 +408,7 @@ public partial class DungeonView : UserControl
                     for (int dz = -hw; dz <= hw; dz++)
                     {
                         int xx = x + dx, zz = z + dz;
-                        if (xx < 0 || zz < 0 || xx >= w || zz >= d) continue;
+                        if (!InRange(xx, zz)) continue;
                         if (s.Get(xx, 1, zz) == 0 || s.Get(xx, 1, zz) == wall)
                         {
                             s.Set(xx, 0, zz, floor);

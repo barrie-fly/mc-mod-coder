@@ -10,7 +10,7 @@ namespace MCModCoder.Modules;
 /// 预设切换走缓动动画（cubic in-out 逐帧插值），自由模式支持旋转/平移/缩放；
 /// 任何手动操作会取消进行中的动画并触发 <see cref="UserInteracted"/>（用于自动切到自由模式）。
 /// </summary>
-public sealed class CameraRig
+public sealed class CameraRig : IDisposable
 {
     private readonly PerspectiveCamera _cam;
 
@@ -31,6 +31,12 @@ public sealed class CameraRig
     private DateTime _startTime;
     private bool _animating;
 
+    // CompositionTarget.Rendering 是静态事件，持有处理器强引用。
+    // 用匿名 lambda 订阅会让 CameraRig（及其 Viewport3D、Model3D 场景）永远无法回收，
+    // 且卸载后仍逐帧执行。因此保存委托并在 Dispose/Detach 时精确退订。
+    private readonly EventHandler _renderHandler;
+    private bool _attached;
+
     public CameraRig(Viewport3D viewport, Point3D initialTarget)
     {
         Target = initialTarget;
@@ -42,39 +48,56 @@ public sealed class CameraRig
         viewport.Camera = _cam;
         Apply();
 
-        CompositionTarget_RenderingHook();
+        _renderHandler = OnRendering;
+        Attach();
     }
 
-    private void CompositionTarget_RenderingHook()
+    /// <summary>开始接收逐帧回调（视图重新显示时调用）</summary>
+    public void Attach()
     {
-        CompositionTarget.Rendering += (_, e) =>
+        if (_attached) return;
+        CompositionTarget.Rendering += _renderHandler;
+        _attached = true;
+    }
+
+    /// <summary>停止接收逐帧回调（视图隐藏/卸载时调用，避免后台空转与内存滞留）</summary>
+    public void Detach()
+    {
+        if (!_attached) return;
+        CompositionTarget.Rendering -= _renderHandler;
+        _attached = false;
+        _animating = false;
+    }
+
+    public void Dispose() => Detach();
+
+    private void OnRendering(object? sender, EventArgs e)
+    {
+        if (!_animating) return;
+        var (th, ph, dist, tx, ty, tz) = _to;
+        double t = _duration.TotalMilliseconds <= 0
+            ? 1
+            : ((DateTime.UtcNow - _startTime).TotalMilliseconds / _duration.TotalMilliseconds);
+        if (t >= 1)
         {
-            if (!_animating) return;
-            var (th, ph, dist, tx, ty, tz) = _to;
-            double t = _duration.TotalMilliseconds <= 0
-                ? 1
-                : ((DateTime.UtcNow - _startTime).TotalMilliseconds / _duration.TotalMilliseconds);
-            if (t >= 1)
-            {
-                _animating = false;
-            }
-            else
-            {
-                double k = EaseInOut(t);
-                // theta 走最短角路径
-                double dth = th - _from.th;
-                dth = ((dth + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;
-                th = _from.th + dth * k;
-                ph = _from.ph + (ph - _from.ph) * k;
-                dist = _from.dist + (dist - _from.dist) * k;
-                tx = _from.tx + (tx - _from.tx) * k;
-                ty = _from.ty + (ty - _from.ty) * k;
-                tz = _from.tz + (tz - _from.tz) * k;
-            }
-            Theta = th; Phi = ph; Distance = dist;
-            Target = new Point3D(tx, ty, tz);
-            Apply();
-        };
+            _animating = false;
+        }
+        else
+        {
+            double k = EaseInOut(t);
+            // theta 走最短角路径
+            double dth = th - _from.th;
+            dth = ((dth + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;
+            th = _from.th + dth * k;
+            ph = _from.ph + (ph - _from.ph) * k;
+            dist = _from.dist + (dist - _from.dist) * k;
+            tx = _from.tx + (tx - _from.tx) * k;
+            ty = _from.ty + (ty - _from.ty) * k;
+            tz = _from.tz + (tz - _from.tz) * k;
+        }
+        Theta = th; Phi = ph; Distance = dist;
+        Target = new Point3D(tx, ty, tz);
+        Apply();
     }
 
     /// <summary>cubic in-out 缓动</summary>

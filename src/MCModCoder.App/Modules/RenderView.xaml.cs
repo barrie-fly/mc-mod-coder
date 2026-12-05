@@ -1,4 +1,5 @@
 using MCModCoder.Core;
+using MCModCoder.Core.IO;
 using MCModCoder.Core.Models;
 using Microsoft.Win32;
 using System;
@@ -390,6 +391,29 @@ public partial class RenderView : UserControl
             if (p.CanRead && p.CanWrite) p.SetValue(dst, p.GetValue(src));
     }
 
+    /// <summary>
+    /// 加载外部 JSON 后把数值收敛到 UI 滑块的实际区间。
+    /// 旧实现直接采用文件里的 MaxCount / RatePerSecond：一份被改成 10_000_000 的效果文件
+    /// 会让 Simulate 每帧创建上百万个 Ellipse，UI 线程直接卡死（且无法通过界面恢复）。
+    /// </summary>
+    private void ClampLoadedConfig()
+    {
+        _pcfg.MaxCount = Math.Clamp(_pcfg.MaxCount, (int)MaxC.Minimum, (int)MaxC.Maximum);
+        _pcfg.RatePerSecond = Math.Clamp(_pcfg.RatePerSecond, Rate.Minimum, Rate.Maximum);
+        _pcfg.Lifetime = Math.Clamp(_pcfg.Lifetime, Life.Minimum, Life.Maximum);
+        _pcfg.Speed = Math.Clamp(_pcfg.Speed, SpeedS.Minimum, SpeedS.Maximum);
+        _pcfg.Gravity = Math.Clamp(_pcfg.Gravity, Grav.Minimum, Grav.Maximum);
+        _pcfg.Spread = Math.Clamp(_pcfg.Spread, SpreadS.Minimum, SpreadS.Maximum);
+        _pcfg.SizeStart = Math.Clamp(_pcfg.SizeStart, SzA.Minimum, SzA.Maximum);
+        _pcfg.SizeEnd = Math.Clamp(_pcfg.SizeEnd, SzB.Minimum, SzB.Maximum);
+        if (_pcfg.Shape is not ("point" or "cone" or "ring")) _pcfg.Shape = "cone";
+
+        _mcfg.Metalness = Math.Clamp(_mcfg.Metalness, Metal.Minimum, Metal.Maximum);
+        _mcfg.Roughness = Math.Clamp(_mcfg.Roughness, Rough.Minimum, Rough.Maximum);
+        _mcfg.Emission = Math.Clamp(_mcfg.Emission, Emis.Minimum, Emis.Maximum);
+        if (_mcfg.RenderLayer is not ("solid" or "cutout" or "translucent")) _mcfg.RenderLayer = "solid";
+    }
+
     // ---------- 事件 ----------
     private void Tab_Changed(object sender, RoutedEventArgs e)
     {
@@ -527,7 +551,8 @@ public partial class RenderView : UserControl
         if (dlg.ShowDialog() != true) return;
         try
         {
-            File.WriteAllText(dlg.FileName, BundleJson());
+            // 用户可能覆盖已有文件：走原子写，避免写到一半崩溃留下半截 JSON
+            SafeFile.WriteAllText(dlg.FileName, BundleJson());
             AppContext.SetStatus($"效果已保存：{dlg.FileName}");
         }
         catch (Exception ex)
@@ -564,6 +589,7 @@ public partial class RenderView : UserControl
                 .Where(k => k != null)
                 .OrderBy(k => k.Time)
                 .ToList();
+            ClampLoadedConfig();
             ApplyParticle();
             ApplyMaterial();
             ApplyAnim();
