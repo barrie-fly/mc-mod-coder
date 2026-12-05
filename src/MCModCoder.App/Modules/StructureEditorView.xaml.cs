@@ -22,12 +22,23 @@ public partial class StructureEditorView : UserControl
     private Point _lastPos;
     private bool _orbiting, _painting, _panning;
     private bool _paintErase;
+    private GeometryModel3D? _groundModel;
+    private GeometryModel3D? _axisXModel, _axisYModel, _axisZModel, _boundaryModel;
+    private readonly List<string> _blockIds = new();
+    private int _selectedPaletteIndex = 1;
+    private string _selectedBlockId = "minecraft:stone";
+    private bool _syncingPalette;
+    private bool _batching;
+    private (int x, int y, int z) _batchStart;
+    private (int x, int y, int z) _batchNormal;
+    private bool _batchErase;
 
     public StructureEditorView()
     {
         InitializeComponent();
+        BuildBlockFilter();
         BuildDefaultScene();
-        RefreshPalette();
+        RefreshBlockList();
         UpdateInfo();
         AppContext.StructurePushed += s =>
         {
@@ -42,7 +53,11 @@ public partial class StructureEditorView : UserControl
         _struct.Blocks = new Dictionary<string, int>(s.Blocks);
         _struct.SizeX = s.SizeX; _struct.SizeY = s.SizeY; _struct.SizeZ = s.SizeZ;
         SizeXBox.Text = s.SizeX.ToString(); SizeYBox.Text = s.SizeY.ToString(); SizeZBox.Text = s.SizeZ.ToString();
-        RefreshPalette(); RebuildBlocks(); UpdateInfo();
+        _selectedBlockId = _struct.Palette.Count > 1 ? _struct.Palette[1] : "minecraft:stone";
+        _selectedPaletteIndex = EnsurePaletteIndex(_selectedBlockId);
+        RefreshBlockList();
+        UpdateSceneForSize();
+        RebuildBlocks(); UpdateInfo();
         // 结构尺寸/内容变化 → 平滑重新取景（保持当前角度）
         _rig?.AnimateTo(_rig.Theta, _rig.Phi, FitDistance(), StructCenter(), 600);
     }
@@ -57,15 +72,21 @@ public partial class StructureEditorView : UserControl
         var sun = new DirectionalLight(Color.FromRgb(0xFF, 0xF2, 0xD9), new Vector3D(-0.6, -1, -0.4));
         scene.Children.Add(sun);
 
-        // 地面（棋盘格）
-        var ground = new GeometryModel3D(MakePlaneMesh(_struct.SizeX * 2), MakeCheckerMaterial())
-        { Transform = new TranslateTransform3D(_struct.SizeX, -0.02, _struct.SizeZ) };
+        // 地面（棋盘格）：必须与结构包围盒同心，边长按 X/Z 较大者留出余量。
+        // 旧实现用 SizeX*2 且平移 SizeX，平面覆盖 0..2*SizeX，与 0..SizeX 的结构错位。
+        double groundSpan = Math.Max(_struct.SizeX, _struct.SizeZ) * 1.6 + 4;
+        var ground = new GeometryModel3D(MakePlaneMesh(groundSpan), MakeCheckerMaterial())
+        { Transform = new TranslateTransform3D(_struct.SizeX / 2.0, -0.02, _struct.SizeZ / 2.0) };
+        _groundModel = ground;
         scene.Children.Add(ground);
 
-        // 坐标轴
-        scene.Children.Add(MakeAxis(new Point3D(0, 0, 0), new Point3D(_struct.SizeX + 2, 0, 0), Colors.IndianRed));
-        scene.Children.Add(MakeAxis(new Point3D(0, 0, 0), new Point3D(0, 0, _struct.SizeZ + 2), Colors.LightGreen));
-        scene.Children.Add(MakeAxis(new Point3D(0, 0, 0), new Point3D(0, _struct.SizeY + 2, 0), Colors.CornflowerBlue));
+        // 坐标轴（X 红 / Z 绿 / Y 蓝；与 Minecraft 右手系一致）
+        _axisXModel = MakeAxis(new Point3D(0, 0, 0), new Point3D(_struct.SizeX + 2, 0, 0), Colors.IndianRed);
+        _axisYModel = MakeAxis(new Point3D(0, 0, 0), new Point3D(0, _struct.SizeY + 2, 0), Colors.CornflowerBlue);
+        _axisZModel = MakeAxis(new Point3D(0, 0, 0), new Point3D(0, 0, _struct.SizeZ + 2), Colors.LightGreen);
+        scene.Children.Add(_axisXModel);
+        scene.Children.Add(_axisYModel);
+        scene.Children.Add(_axisZModel);
 
         // 相机装置（含预设动画与自由视角）
         InitCamera();
@@ -74,7 +95,7 @@ public partial class StructureEditorView : UserControl
         Viewport.Children.Add(blocksRoot);
 
         // 半透明边界框
-        AddBoundaryBox(scene);
+        _boundaryModel = AddBoundaryBox(scene);
         RebuildBlocks();
     }
 
@@ -111,11 +132,15 @@ public partial class StructureEditorView : UserControl
         return new DiffuseMaterial(new ImageBrush(bmp) { ViewportUnits = BrushMappingMode.Absolute, TileMode = TileMode.FlipY });
     }
 
-    private static Model3D MakeAxis(Point3D a, Point3D b, Color color)
+    private static GeometryModel3D MakeAxis(Point3D a, Point3D b, Color color)
+        => new(MakeAxisMesh(a, b), new DiffuseMaterial(new SolidColorBrush(color)));
+
+    private static MeshGeometry3D MakeAxisMesh(Point3D a, Point3D b)
     {
         var mesh = new MeshGeometry3D();
         var dir = b - a;
-        double len = dir.Length; dir.Normalize();
+        if (dir.LengthSquared < 0.0001) dir = new Vector3D(0, 1, 0);
+        dir.Normalize();
         var perp = Vector3D.CrossProduct(dir, new Vector3D(0, 1, 0));
         if (perp.LengthSquared < 0.01) perp = new Vector3D(1, 0, 0);
         perp.Normalize();
@@ -124,15 +149,37 @@ public partial class StructureEditorView : UserControl
         var p3 = b - perp * w; var p4 = b + perp * w;
         mesh.Positions = new Point3DCollection { p1, p2, p3, p4 };
         mesh.TriangleIndices = new Int32Collection { 0, 1, 2, 0, 2, 3 };
-        return new GeometryModel3D(mesh, new DiffuseMaterial(new SolidColorBrush(color)));
+        return mesh;
     }
 
-    private void AddBoundaryBox(Model3DGroup scene)
+    /// <summary>结构尺寸变化后同步地面、边界框与三根坐标轴，避免"地面/轴还停在旧尺寸"。</summary>
+    private void UpdateSceneForSize()
+    {
+        if (_groundModel != null)
+        {
+            double span = Math.Max(_struct.SizeX, _struct.SizeZ) * 1.6 + 4;
+            _groundModel.Geometry = MakePlaneMesh(span);
+            _groundModel.Transform = new TranslateTransform3D(_struct.SizeX / 2.0, -0.02, _struct.SizeZ / 2.0);
+        }
+        if (_boundaryModel != null)
+        {
+            _boundaryModel.Geometry = BoxMesh(_struct.SizeX, 0.05, _struct.SizeZ);
+            _boundaryModel.Transform = new TranslateTransform3D(_struct.SizeX / 2.0, -0.05, _struct.SizeZ / 2.0);
+        }
+        if (_axisXModel != null) _axisXModel.Geometry = MakeAxisMesh(new Point3D(0, 0, 0), new Point3D(_struct.SizeX + 2, 0, 0));
+        if (_axisYModel != null) _axisYModel.Geometry = MakeAxisMesh(new Point3D(0, 0, 0), new Point3D(0, _struct.SizeY + 2, 0));
+        if (_axisZModel != null) _axisZModel.Geometry = MakeAxisMesh(new Point3D(0, 0, 0), new Point3D(0, 0, _struct.SizeZ + 2));
+    }
+
+    private GeometryModel3D AddBoundaryBox(Model3DGroup scene)
     {
         var c = new Color { A = 40, R = 0x4C, G = 0x8D, B = 0xFF };
         var mat = new DiffuseMaterial(new SolidColorBrush(c));
-        double sx = _struct.SizeX, sy = _struct.SizeY, sz = _struct.SizeZ;
-        scene.Children.Add(new GeometryModel3D(BoxMesh(sx, 0.05, sz), mat) { Transform = new TranslateTransform3D(sx / 2, -0.05, sz / 2) });
+        double sx = _struct.SizeX, sz = _struct.SizeZ;
+        var model = new GeometryModel3D(BoxMesh(sx, 0.05, sz), mat)
+        { Transform = new TranslateTransform3D(sx / 2, -0.05, sz / 2) };
+        scene.Children.Add(model);
+        return model;
     }
 
     // ---- 方块网格 ----
@@ -262,6 +309,24 @@ public partial class StructureEditorView : UserControl
     {
         _lastPos = e.GetPosition(Viewport);
         bool shift = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
+        Focus();   // 让 Ctrl+C/V/D 快捷键能收到键盘事件
+
+        // Shift+左键拖拽 = 矩形批量填充；Shift+右键拖拽 = 矩形批量擦除
+        if (shift && (e.ChangedButton == MouseButton.Left || e.ChangedButton == MouseButton.Right))
+        {
+            var face = HitTestFace(_lastPos);
+            if (face != null)
+            {
+                _batching = true;
+                _batchErase = e.ChangedButton == MouseButton.Right;
+                _batchStart = _batchErase ? face.Value.hit : face.Value.place;
+                _batchNormal = face.Value.normal;
+                Viewport.CaptureMouse();
+                AppContext.SetStatus("批量填充：拖到对角线位置后松开鼠标。");
+                return;
+            }
+        }
+
         if (e.ChangedButton == MouseButton.Middle ||
             (e.ChangedButton == MouseButton.Left && Keyboard.Modifiers.HasFlag(ModifierKeys.Control)))
         {
@@ -299,6 +364,11 @@ public partial class StructureEditorView : UserControl
             _lastPos = pos;
             return;
         }
+        if (_batching)
+        {
+            _lastPos = pos;
+            return;   // 松开鼠标时一次性填充，避免拖动过程中反复重建模型
+        }
         if (_painting && e.LeftButton == MouseButtonState.Pressed)
         {
             HandlePaint(e);
@@ -308,8 +378,68 @@ public partial class StructureEditorView : UserControl
 
     private void Viewport_MouseUp(object sender, MouseButtonEventArgs e)
     {
+        if (_batching)
+        {
+            var face = HitTestFace(e.GetPosition(Viewport));
+            if (face != null) FillBatch(face.Value);
+            _batching = false;
+            Viewport.ReleaseMouseCapture();
+            return;
+        }
         _orbiting = false; _painting = false; _panning = false;
         Viewport.ReleaseMouseCapture();
+    }
+
+    /// <summary>在命中面所在平面上，按起点/终点围出的矩形批量填充或擦除。</summary>
+    private void FillBatch(((int x, int y, int z) hit, (int x, int y, int z) place, (int x, int y, int z) normal) face)
+    {
+        var end = _batchErase ? face.hit : face.place;
+        var (sx, sy, sz) = _batchStart;
+        var (nx, ny, nz) = _batchNormal;
+
+        int x0, x1, y0, y1, z0, z1;
+        if (ny != 0)
+        {
+            y0 = y1 = sy;
+            x0 = Math.Min(sx, end.x); x1 = Math.Max(sx, end.x);
+            z0 = Math.Min(sz, end.z); z1 = Math.Max(sz, end.z);
+        }
+        else if (nx != 0)
+        {
+            x0 = x1 = sx;
+            y0 = Math.Min(sy, end.y); y1 = Math.Max(sy, end.y);
+            z0 = Math.Min(sz, end.z); z1 = Math.Max(sz, end.z);
+        }
+        else
+        {
+            z0 = z1 = sz;
+            x0 = Math.Min(sx, end.x); x1 = Math.Max(sx, end.x);
+            y0 = Math.Min(sy, end.y); y1 = Math.Max(sy, end.y);
+        }
+
+        x0 = Math.Max(0, x0); x1 = Math.Min(_struct.SizeX - 1, x1);
+        y0 = Math.Max(0, y0); y1 = Math.Min(_struct.SizeY - 1, y1);
+        z0 = Math.Max(0, z0); z1 = Math.Min(_struct.SizeZ - 1, z1);
+        if (x0 > x1 || y0 > y1 || z0 > z1) return;
+
+        long volume = (long)(x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1);
+        if (volume > 8192)
+        {
+            AppContext.SetStatus($"批量区域过大（{volume} 格），已取消；请缩小拖拽范围。");
+            return;
+        }
+
+        int idx = _batchErase ? 0 : _selectedPaletteIndex;
+        if (!_batchErase && idx <= 0) return;
+        for (int x = x0; x <= x1; x++)
+            for (int y = y0; y <= y1; y++)
+                for (int z = z0; z <= z1; z++)
+                    _struct.Set(x, y, z, idx);
+
+        RebuildBlocks(); UpdateInfo();
+        AppContext.SetStatus(_batchErase
+            ? $"已批量擦除 {volume} 格。"
+            : $"已批量填充 {volume} 格（{_selectedBlockId}）。");
     }
 
     // ================= 放置 / 删除 =================
@@ -326,53 +456,127 @@ public partial class StructureEditorView : UserControl
         }
         else
         {
-            int idx = PaletteCombo.SelectedIndex + 1;
+            int idx = _selectedPaletteIndex;
             if (idx <= 0) return;
             if (_struct.Get(x, y, z) != idx) { _struct.Set(x, y, z, idx); RebuildBlocks(); UpdateInfo(); }
         }
     }
 
-    /// <summary>命中测试：返回目标格（放置）或命中格（删除）</summary>
-    private ((int x, int y, int z), bool place)? HitTestCell(Point pos)
+    /// <summary>
+    /// 命中测试：返回被命中的方块格、放置格与命中面法线。
+    /// 地面用模型引用判断（旧实现用顶点数量猜，网格一变就会误判）。
+    /// </summary>
+    private ((int x, int y, int z) hit, (int x, int y, int z) place, (int x, int y, int z) normal)?
+        HitTestFace(Point pos)
     {
         var result = VisualTreeHelper.HitTest(Viewport, pos) as RayHitTestResult;
         if (result is not RayMeshGeometry3DHitTestResult meshHit) return null;
 
-        // 地面命中 → 放置在地面上方一格
-        if (result.VisualHit is ModelVisual3D && !(meshHit.MeshHit is MeshGeometry3D mg && mg.Positions.Count > 20))
+        var model = meshHit.ModelHit as GeometryModel3D;
+        if (model == null) return null;
+
+        if (ReferenceEquals(model, _groundModel))
         {
             var p = result.PointHit;
             int gx = (int)Math.Floor(p.X), gz = (int)Math.Floor(p.Z);
-            return ((gx, 0, gz), true);
+            var cell = (gx, 0, gz);
+            return (cell, cell, (0, 1, 0));
         }
 
-        // 方块命中：由模型 Tag 找到中心
-        var model = meshHit.ModelHit as GeometryModel3D;
-        if (model?.Transform is TranslateTransform3D t)
-        {
-            int cx = (int)Math.Round(t.OffsetX - 0.5);
-            int cy = (int)Math.Round(t.OffsetY - 0.5);
-            int cz = (int)Math.Round(t.OffsetZ - 0.5);
-            if (_paintErase) return ((cx, cy, cz), false);
+        if (model.Transform is not TranslateTransform3D t) return null;
+        int cx = (int)Math.Round(t.OffsetX - 0.5);
+        int cy = (int)Math.Round(t.OffsetY - 0.5);
+        int cz = (int)Math.Round(t.OffsetZ - 0.5);
 
-            // 放置：选偏移最大的面
-            var d = result.PointHit - new Point3D(cx + 0.5, cy + 0.5, cz + 0.5);
-            var dir = Math.Abs(d.X) > Math.Abs(d.Y) && Math.Abs(d.X) > Math.Abs(d.Z) ? (Math.Sign(d.X), 0, 0)
-                    : Math.Abs(d.Y) > Math.Abs(d.Z) ? (0, Math.Sign(d.Y), 0)
-                    : (0, 0, Math.Sign(d.Z));
-            return ((cx + dir.Item1, cy + dir.Item2, cz + dir.Item3), true);
-        }
-        return null;
+        // 放置/删除都从命中格出发；法线取命中点相对方块中心偏移最大的轴
+        var d = result.PointHit - new Point3D(cx + 0.5, cy + 0.5, cz + 0.5);
+        var normal = Math.Abs(d.X) > Math.Abs(d.Y) && Math.Abs(d.X) > Math.Abs(d.Z) ? (Math.Sign(d.X), 0, 0)
+                   : Math.Abs(d.Y) > Math.Abs(d.Z) ? (0, Math.Sign(d.Y), 0)
+                   : (0, 0, Math.Sign(d.Z));
+        var hit = (cx, cy, cz);
+        var place = (cx + normal.Item1, cy + normal.Item2, cz + normal.Item3);
+        return (hit, place, normal);
+    }
+
+    private ((int x, int y, int z), bool place)? HitTestCell(Point pos)
+    {
+        var face = HitTestFace(pos);
+        if (face == null) return null;
+        return _paintErase ? (face.Value.hit, false) : (face.Value.place, true);
     }
 
     // ================= 调色板 =================
-    private void RefreshPalette()
+    private void BuildBlockFilter()
     {
-        PaletteCombo.Items.Clear();
-        for (int i = 1; i < _struct.Palette.Count; i++)
-            PaletteCombo.Items.Add(Short(_struct.Palette[i]));
-        if (PaletteCombo.SelectedIndex < 0 && PaletteCombo.Items.Count > 0)
-            PaletteCombo.SelectedIndex = 0;
+        BlockCategory.Items.Add("全部");
+        foreach (var g in BlockCatalog.Categories) BlockCategory.Items.Add(g.Name);
+        BlockCategory.SelectedIndex = 0;
+    }
+
+    /// <summary>按分类 + 关键字重建方块列表；已用调色板中的方块始终保留，避免导入结构后丢失选项。</summary>
+    private void RefreshBlockList(string? selectId = null)
+    {
+        _syncingPalette = true;
+        try
+        {
+            _blockIds.Clear();
+            PaletteCombo.Items.Clear();
+            var cat = BlockCategory.SelectedItem as string ?? "全部";
+            IEnumerable<string> source = cat == "全部"
+                ? BlockCatalog.All
+                : BlockCatalog.Categories.FirstOrDefault(g => g.Name == cat)?.Blocks ?? Array.Empty<string>();
+            source = source.Concat(_struct.Palette.Skip(1)).Distinct(StringComparer.Ordinal);
+
+            var kw = BlockSearch.Text?.Trim() ?? "";
+            foreach (var id in source)
+            {
+                if (kw.Length > 0 && !id.Contains(kw, StringComparison.OrdinalIgnoreCase)) continue;
+                _blockIds.Add(id);
+                PaletteCombo.Items.Add(Short(id));
+            }
+
+            var target = selectId ?? _selectedBlockId;
+            int idx = _blockIds.FindIndex(id => string.Equals(id, target, StringComparison.Ordinal));
+            if (idx < 0 && _blockIds.Count > 0) idx = 0;
+            if (idx >= 0)
+            {
+                PaletteCombo.SelectedIndex = idx;
+                _selectedBlockId = _blockIds[idx];
+                _selectedPaletteIndex = EnsurePaletteIndex(_selectedBlockId);
+            }
+        }
+        finally
+        {
+            _syncingPalette = false;
+        }
+    }
+
+    private void BlockCategory_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        RefreshBlockList();
+    }
+
+    private void BlockSearch_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        RefreshBlockList();
+    }
+
+    private void PaletteCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncingPalette || PaletteCombo.SelectedIndex < 0 || PaletteCombo.SelectedIndex >= _blockIds.Count) return;
+        _selectedBlockId = _blockIds[PaletteCombo.SelectedIndex];
+        _selectedPaletteIndex = EnsurePaletteIndex(_selectedBlockId);
+        AppContext.SetStatus($"当前方块：{_selectedBlockId}");
+    }
+
+    private int EnsurePaletteIndex(string id)
+    {
+        int idx = _struct.Palette.IndexOf(id);
+        if (idx >= 0) return idx;
+        _struct.Palette.Add(id);
+        return _struct.Palette.Count - 1;
     }
 
     private static string Short(string id) => id.Replace("minecraft:", "");
@@ -400,15 +604,10 @@ public partial class StructureEditorView : UserControl
         var id = CustomBlockBox.Text.Trim();
         if (string.IsNullOrWhiteSpace(id)) return;
         if (!id.Contains(':')) id = "minecraft:" + id;
-        if (_struct.Palette.Contains(id))
-        {
-            // 调色板下拉从索引 1（跳过 air）开始展示，选中项应对应 combo 的 index-1
-            PaletteCombo.SelectedIndex = Math.Max(0, _struct.Palette.IndexOf(id) - 1);
-            return;
-        }
-        _struct.Palette.Add(id);
-        RefreshPalette();
-        PaletteCombo.SelectedIndex = Math.Max(0, Math.Min(PaletteCombo.Items.Count - 1, _struct.Palette.Count - 2));
+        _selectedBlockId = id;
+        _selectedPaletteIndex = EnsurePaletteIndex(id);
+        RefreshBlockList(id);
+        AppContext.SetStatus($"已选择方块：{id}");
         UpdateInfo();
     }
 
@@ -419,13 +618,60 @@ public partial class StructureEditorView : UserControl
     private void MirrorX_Click(object sender, RoutedEventArgs e) { _struct.MirrorX(); RebuildBlocks(); UpdateInfo(); }
     private void MirrorZ_Click(object sender, RoutedEventArgs e) { _struct.MirrorZ(); RebuildBlocks(); UpdateInfo(); }
 
-    private void CopyStruct_Click(object sender, RoutedEventArgs e)
+    private void CopyStruct_Click(object sender, RoutedEventArgs e) => CopyStructure();
+    private void PasteStruct_Click(object sender, RoutedEventArgs e) => PasteStructure();
+
+    private void CopyStructure()
     {
         _clipboard = _struct.Clone();
-        AppContext.SetStatus("结构已复制到剪贴板。");
+        AppContext.SetStatus("结构已复制到剪贴板（Ctrl+V 粘贴）。");
     }
 
-    private void PasteStruct_Click(object sender, RoutedEventArgs e)
+    /// <summary>一键复制：把当前结构整体平移 1 格后合并，形成并排副本（不占用系统剪贴板）。</summary>
+    private void DuplicateStruct_Click(object sender, RoutedEventArgs e) => DuplicateStructure();
+
+    private void DuplicateStructure()
+    {
+        if (_struct.Blocks.Count == 0)
+        {
+            AppContext.SetStatus("结构为空，没有可复制的方块。");
+            return;
+        }
+        int dx = _struct.SizeX < 64 ? 1 : 0;
+        int dz = _struct.SizeZ < 64 ? 1 : 0;
+        if (dx == 0 && dz == 0) { dx = -1; dz = -1; }   // 两个方向都到上限时向内偏移
+        if (dx > 0) _struct.SizeX = Math.Min(64, _struct.SizeX + dx);
+        if (dz > 0) _struct.SizeZ = Math.Min(64, _struct.SizeZ + dz);
+        SizeXBox.Text = _struct.SizeX.ToString();
+        SizeZBox.Text = _struct.SizeZ.ToString();
+
+        var copy = new Dictionary<string, int>(_struct.Blocks);
+        foreach (var (key, value) in copy)
+        {
+            if (value <= 0 || !TryParseKey(key, out int x, out int y, out int z)) continue;
+            int nx = x + dx, nz = z + dz;
+            if (nx < 0 || nz < 0 || nx >= _struct.SizeX || nz >= _struct.SizeZ) continue;
+            _struct.Blocks[StructureData.Key(nx, y, nz)] = value;
+        }
+        UpdateSceneForSize();
+        RebuildBlocks(); UpdateInfo();
+        AppContext.SetStatus($"已原地复制一份（偏移 X{dx:+#;-#;0} / Z{dz:+#;-#;0}，重叠处覆盖）。");
+    }
+
+    private void View_KeyDown(object sender, KeyEventArgs e)
+    {
+        // 文本编辑时不抢 Ctrl+C/V
+        if (Keyboard.FocusedElement is TextBox) return;
+        if (!Keyboard.Modifiers.HasFlag(ModifierKeys.Control)) return;
+        switch (e.Key)
+        {
+            case Key.C: CopyStructure(); e.Handled = true; break;
+            case Key.V: PasteStructure(); e.Handled = true; break;
+            case Key.D: DuplicateStructure(); e.Handled = true; break;
+        }
+    }
+
+    private void PasteStructure()
     {
         if (_clipboard == null) { MessageBox.Show("剪贴板中没有结构。"); return; }
         // 剪贴板与当前结构的调色板可能不同（先复制、再加载另一结构后粘贴）：
@@ -475,6 +721,7 @@ public partial class StructureEditorView : UserControl
                 x >= _struct.SizeX || y >= _struct.SizeY || z >= _struct.SizeZ)
                 _struct.Blocks.Remove(k);
         }
+        UpdateSceneForSize();
         RebuildBlocks(); UpdateInfo();
         _rig?.AnimateTo(_rig.Theta, _rig.Phi, FitDistance(), StructCenter(), 600);   // 尺寸变化后重新取景
     }

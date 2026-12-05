@@ -7,8 +7,8 @@ public class StructureData
     public int SizeX { get; set; } = 8;
     public int SizeY { get; set; } = 8;
     public int SizeZ { get; set; } = 8;
-    /// <summary>调色板：索引 → 方块 ID</summary>
-    public List<string> Palette { get; set; } = new() { "minecraft:air", "minecraft:stone", "minecraft:dirt", "minecraft:oak_planks", "minecraft:glass", "minecraft:oak_log", "minecraft:bricks", "minecraft:iron_block", "minecraft:gold_block", "minecraft:diamond_block", "minecraft:glowstone", "minecraft:water" };
+    /// <summary>调色板：索引 → 方块 ID（索引 0 固定为 air）</summary>
+    public List<string> Palette { get; set; } = new[] { "minecraft:air" }.Concat(BlockCatalog.DefaultPalette).ToList();
     /// <summary>坐标 "x,y,z" → 调色板索引</summary>
     public Dictionary<string, int> Blocks { get; set; } = new();
 
