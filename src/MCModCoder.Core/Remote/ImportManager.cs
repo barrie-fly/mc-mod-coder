@@ -44,6 +44,7 @@ public static class ImportManager
     private static readonly List<DownloadTask> _tasks = new();
     private static readonly List<ImportedPack> _packs = new();
     private static SemaphoreSlim? _gate;
+    private static SemaphoreSlim? _wake;
     private static CancellationTokenSource? _pumpCts;
     private static bool _started;
 
@@ -72,6 +73,7 @@ public static class ImportManager
         lock (Lock) _tasks.Add(t);
         RaiseChanged();
         Start();
+        Wake();
         return t;
     }
 
@@ -84,8 +86,15 @@ public static class ImportManager
             _started = true;
             _pumpCts = new CancellationTokenSource();
             _gate = new SemaphoreSlim(3, 3);
+            _wake = new SemaphoreSlim(0);
         }
         _ = Task.Run(() => PumpLoopAsync(_pumpCts!.Token));
+    }
+
+    /// <summary>通知后台泵有新任务（入队 / 重试后立即处理，不再等轮询间隔）</summary>
+    private static void Wake()
+    {
+        try { _wake?.Release(); } catch (SemaphoreFullException) { }
     }
 
     /// <summary>取消任务</summary>
@@ -113,6 +122,7 @@ public static class ImportManager
         }
         RaiseChanged();
         Start();
+        Wake();
     }
 
     /// <summary>移除任务（下载中则中断）</summary>
@@ -237,7 +247,13 @@ public static class ImportManager
                 }
                 if (next == null)
                 {
-                    await Task.Delay(500, ct);
+                    // 等待新任务入队（Enqueue/Retry 会立即唤醒），最多 2 秒兜底重扫一次
+                    try
+                    {
+                        if (_wake is not null) await _wake.WaitAsync(TimeSpan.FromSeconds(2), ct);
+                        else await Task.Delay(500, ct);
+                    }
+                    catch (OperationCanceledException) { return; }
                     continue;
                 }
                 try
@@ -268,15 +284,19 @@ public static class ImportManager
         try
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(queueCt, t.Cts.Token);
-            double lastReported = 0;
+            var lastReported = 0.0;
             var progress = new Progress<double>(p =>
             {
-                if (p < lastReported) lastReported = p; // 重试后进度回退，重新累计
-                if (p - lastReported < 0.02 && p < 1.0) return; // 节流：每 ≥2% 或完成才触发
-                lastReported = p;
-                t.Progress = Math.Clamp(p, 0, 1);
-                if (p >= 1.0 && !string.IsNullOrEmpty(t.Sha1))
-                    t.State = DownloadState.Verifying; // 进入校验阶段
+                var value = Math.Clamp(p, 0, 1);
+                // 节流：每 ≥2% 或完成才触发；重新从头下载时进度可能回退，界面不倒退
+                if (value < 1.0 && value - lastReported < 0.02) return;
+                lastReported = value;
+                lock (Lock)
+                {
+                    t.Progress = Math.Max(t.Progress, value);
+                    if (value >= 1.0 && !string.IsNullOrEmpty(t.Sha1))
+                        t.State = DownloadState.Verifying; // 进入校验阶段
+                }
                 RaiseChanged();
             });
 
@@ -287,7 +307,7 @@ public static class ImportManager
             }
             RaiseChanged();
 
-            await DownloadService.DownloadFileAsync(t.Url, t.DestPath, t.Sha1, progress, linked.Token);
+            await DownloadService.DownloadFileAsync(t.Url, t.DestPath, t.Sha1, progress, linked.Token, t.SizeBytes);
 
             lock (Lock)
             {

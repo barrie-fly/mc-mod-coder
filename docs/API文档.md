@@ -1098,14 +1098,14 @@ public static class CurseForgeClient
 public static class DownloadService
 {
     public static Task DownloadFileAsync(string url, string destPath, string? expectedSha1,
-        IProgress<double>? progress, CancellationToken ct = default);
+        IProgress<double>? progress, CancellationToken ct = default, long expectedSize = 0);
     public static Task<string> ComputeSha1Async(string filePath, CancellationToken ct = default);
 }
 ```
 
 | 方法 | 参数 | 返回值 | 说明 |
 |---|---|---|---|
-| `DownloadFileAsync` | `url` 直链；`destPath` 目标路径；`expectedSha1` 期望哈希（可空）；`progress` 0~1 进度回调（可空） | `Task` | 先下载到 `destPath + ".part"` 临时文件，成功后改名覆盖目标。**失败自动重试 3 次（指数退避 1s / 2s / 4s）**；`progress` 上报 0~1（未知长度按已收字节 / 16MB 估算，封顶 0.99）。`expectedSha1` 非空时下载完成后校验，不匹配则删除临时文件并抛 `RemoteRequestException`（「SHA1 校验失败：…」）。取消与网络异常时同样清理临时文件。 |
+| `DownloadFileAsync` | `url` 直链；`destPath` 目标路径；`expectedSha1` 期望哈希（可空）；`progress` 0~1 进度回调（可空）；`expectedSize` 已知文件大小（0 = 未知） | `Task` | 先下载到 `destPath + ".part"` 临时文件，成功后改名覆盖目标。**失败自动重试 3 次（指数退避 1s / 2s / 4s），并用 HTTP Range 从断点续传**（服务器不支持 Range 时自动整包重下）；读取 60 秒无数据视为连接假死并重试。`progress` 上报 0~1（未知长度按已收字节 / 16MB 估算，封顶 0.99）。`expectedSha1` 非空时下载完成后校验，不匹配则删除临时文件并抛 `RemoteRequestException`（「SHA1 校验失败：…」）。取消时保留 `.part` 供下次续传；`expectedSize` 非 0 时用于完整性校验。 |
 | `ComputeSha1Async` | `filePath` | `string`（十六进制大写） | 流式计算文件 SHA1。 |
 
 ### 2.7.8 `ModpackParser` 与 `ModpackPlan` / `ModpackFileEntry`

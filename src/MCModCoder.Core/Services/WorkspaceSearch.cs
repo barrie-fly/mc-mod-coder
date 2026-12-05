@@ -22,9 +22,23 @@ public class WorkspaceSearchHit
 /// <summary>
 /// 全局快速搜索引擎：关键词即时检索全部功能模块、项目工作区资产与源码，
 /// 按匹配度评分排序，支持定位到具体模块或代码行。
+/// 扫描会跳过 bin/obj/.git 等产物目录，并限制文件数与命中数，避免大项目卡住输入。
 /// </summary>
 public static class WorkspaceSearch
 {
+    /// <summary>单次搜索最多扫描的源码文件数（超出后按目录顺序截断，保证响应时间有上界）。</summary>
+    private const int MaxCodeFiles = 4000;
+    /// <summary>单次搜索最多扫描的工作区资产文件数。</summary>
+    private const int MaxAssetFiles = 6000;
+    /// <summary>单次搜索最多累计的命中条数（最终还会按 max 截断）。</summary>
+    private const int MaxHits = 400;
+
+    /// <summary>这些目录是构建产物 / 依赖缓存，搜索时直接剪枝。</summary>
+    private static readonly HashSet<string> SkippedDirs = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "bin", "obj", ".git", ".gradle", "build", "node_modules", ".idea", ".vs", "out"
+    };
+
     private static readonly (string Key, string Name, string[] Aliases)[] Modules =
     {
         ("overview",  "项目总览",       new[] { "首页", "总览", "最近项目", "home" }),
@@ -47,22 +61,33 @@ public static class WorkspaceSearch
     public static string WsDir(string projectDir, string sub) => Path.Combine(projectDir, "workspace", sub);
 
     /// <summary>执行全局搜索（关键词即时检索，返回按匹配度排序的 ≤ max 条结果）</summary>
-    public static List<WorkspaceSearchHit> Search(McProject? project, string keyword, int max = 30)
+    public static List<WorkspaceSearchHit> Search(McProject? project, string keyword, int max = 30,
+        CancellationToken ct = default)
     {
         var kw = (keyword ?? "").Trim();
         var hits = new List<WorkspaceSearchHit>();
         if (kw.Length == 0) return hits;
+        ct.ThrowIfCancellationRequested();
 
         SearchModules(kw, hits);
         if (project != null && !string.IsNullOrEmpty(project.ProjectDir))
         {
-            SearchAssets(project.ProjectDir, kw, hits);
-            SearchCode(Path.Combine(project.ProjectDir, "src"), kw, hits);
+            SearchAssets(project.ProjectDir, kw, hits, ct);
+            SearchCode(Path.Combine(project.ProjectDir, "src"), kw, hits, ct);
         }
 
+        ct.ThrowIfCancellationRequested();
         return hits.OrderByDescending(h => h.Score).ThenBy(h => h.Title, StringComparer.OrdinalIgnoreCase)
                    .Take(max).ToList();
     }
+
+    /// <summary>
+    /// 在后台线程执行搜索。UI 侧配合 CancellationToken 使用：输入变化时取消上一次搜索，
+    /// 避免大项目扫描阻塞界面或旧结果覆盖新结果。
+    /// </summary>
+    public static Task<List<WorkspaceSearchHit>> SearchAsync(McProject? project, string keyword,
+        int max = 30, CancellationToken ct = default)
+        => Task.Run(() => Search(project, keyword, max, ct), ct);
 
     // ---------- 模块索引 ----------
     private static void SearchModules(string kw, List<WorkspaceSearchHit> hits)
@@ -89,7 +114,8 @@ public static class WorkspaceSearch
     }
 
     // ---------- 工作区资产 ----------
-    private static void SearchAssets(string projectDir, string kw, List<WorkspaceSearchHit> hits)
+    private static void SearchAssets(string projectDir, string kw, List<WorkspaceSearchHit> hits,
+        CancellationToken ct)
     {
         // (子目录, 分类徽标, 模块, 是否扫描文件内容, 扩展名过滤)
         var catalog = new (string Sub, string Kind, string Module, bool ScanContent, string Ext)[]
@@ -103,8 +129,12 @@ public static class WorkspaceSearch
             ("effects",    "特效",   "render",    true,  ".json"),
         };
 
+        var scannedFiles = 0;
         foreach (var (sub, kind, module, scanContent, ext) in catalog)
         {
+            if (hits.Count >= MaxHits) return;
+            ct.ThrowIfCancellationRequested();
+
             var dir = WsDir(projectDir, sub);
             if (!Directory.Exists(dir)) continue;
             string[] files;
@@ -112,6 +142,9 @@ public static class WorkspaceSearch
 
             foreach (var file in files)
             {
+                if (hits.Count >= MaxHits || scannedFiles++ >= MaxAssetFiles) return;
+                ct.ThrowIfCancellationRequested();
+
                 string name = Path.GetFileNameWithoutExtension(file);
                 if (name.Contains(kw, StringComparison.OrdinalIgnoreCase))
                 {
@@ -122,7 +155,7 @@ public static class WorkspaceSearch
                     });
                 }
                 if (scanContent)
-                    ScanTextFile(file, kw, kind, module, hits, perFileLimit: 2);
+                    ScanTextFile(file, kw, kind, module, hits, perFileLimit: 2, ct);
             }
         }
 
@@ -134,6 +167,8 @@ public static class WorkspaceSearch
             {
                 foreach (var file in Directory.GetFiles(remote))
                 {
+                    if (hits.Count >= MaxHits) return;
+                    ct.ThrowIfCancellationRequested();
                     string name = Path.GetFileNameWithoutExtension(file);
                     if (name.Contains(kw, StringComparison.OrdinalIgnoreCase))
                         hits.Add(new WorkspaceSearchHit
@@ -148,60 +183,92 @@ public static class WorkspaceSearch
     }
 
     // ---------- 源码行级检索 ----------
-    private static void SearchCode(string codeDir, string kw, List<WorkspaceSearchHit> hits)
+    private static void SearchCode(string codeDir, string kw, List<WorkspaceSearchHit> hits,
+        CancellationToken ct)
     {
         if (!Directory.Exists(codeDir)) return;
 
-        string[] files;
-        try { files = Directory.GetFiles(codeDir, "*.*", SearchOption.AllDirectories)
-                               .Where(f => f.EndsWith(".java", StringComparison.OrdinalIgnoreCase)
-                                        || f.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
-                                        || f.EndsWith(".glsl", StringComparison.OrdinalIgnoreCase))
-                               .ToArray(); }
-        catch { return; }
-
-        foreach (var file in files)
-            ScanTextFile(file, kw, "代码", "code", hits, perFileLimit: 3);
+        foreach (var file in EnumerateSourceFiles(codeDir, ct))
+        {
+            if (hits.Count >= MaxHits) return;
+            ct.ThrowIfCancellationRequested();
+            ScanTextFile(file, kw, "代码", "code", hits, perFileLimit: 3, ct);
+        }
     }
+
+    /// <summary>
+    /// 迭代遍历源码目录：剪掉 bin/obj/.git 等产物目录，限制总文件数，
+    /// 避免在含大量构建产物的项目里扫描数万文件。
+    /// </summary>
+    private static IEnumerable<string> EnumerateSourceFiles(string root, CancellationToken ct)
+    {
+        var stack = new Stack<string>();
+        stack.Push(root);
+        var scanned = 0;
+
+        while (stack.Count > 0 && scanned < MaxCodeFiles)
+        {
+            ct.ThrowIfCancellationRequested();
+            var dir = stack.Pop();
+
+            string[] subDirs;
+            try { subDirs = Directory.GetDirectories(dir); } catch { continue; }
+            foreach (var sub in subDirs)
+            {
+                var name = Path.GetFileName(sub);
+                if (!SkippedDirs.Contains(name)) stack.Push(sub);
+            }
+
+            string[] files;
+            try { files = Directory.GetFiles(dir); } catch { continue; }
+            foreach (var file in files)
+            {
+                if (!IsSourceFile(file)) continue;
+                yield return file;
+                if (++scanned >= MaxCodeFiles) yield break;
+            }
+        }
+    }
+
+    private static bool IsSourceFile(string file) =>
+        file.EndsWith(".java", StringComparison.OrdinalIgnoreCase)
+        || file.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
+        || file.EndsWith(".glsl", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>扫描单个文本文件的内容匹配行（限制每个文件的命中数与文件大小）</summary>
     private static void ScanTextFile(string file, string kw, string kind, string module,
-        List<WorkspaceSearchHit> hits, int perFileLimit)
+        List<WorkspaceSearchHit> hits, int perFileLimit, CancellationToken ct)
     {
         try
         {
             var fi = new FileInfo(file);
             if (fi.Length > 512 * 1024) return; // 跳过超大文件
 
-            string[] lines;
-            lock (IoLock)
-            {
-                // 可能与保存操作并发，读取失败按跳过处理
-                lines = File.ReadAllLines(file);
-            }
-
             string name = Path.GetFileNameWithoutExtension(file);
             int found = 0;
-            for (int i = 0; i < lines.Length && found < perFileLimit; i++)
+            int lineNo = 0;
+            // 流式逐行读取：命中数够了立即停，不必把整个文件读进内存
+            foreach (var line in File.ReadLines(file))
             {
-                var line = lines[i];
+                if (found >= perFileLimit || hits.Count >= MaxHits) break;
+                ct.ThrowIfCancellationRequested();
+                lineNo++;
                 if (!line.Contains(kw, StringComparison.OrdinalIgnoreCase)) continue;
 
                 var snippet = line.Trim();
                 if (snippet.Length > 110) snippet = snippet[..110] + "…";
                 hits.Add(new WorkspaceSearchHit
                 {
-                    Module = module, Kind = kind, Title = name, FilePath = file, Line = i + 1,
-                    Detail = $"{Relative(file)}:{i + 1}  {snippet}",
+                    Module = module, Kind = kind, Title = name, FilePath = file, Line = lineNo,
+                    Detail = $"{Relative(file)}:{lineNo}  {snippet}",
                     Score = 55 - found * 2
                 });
                 found++;
             }
         }
+        catch (OperationCanceledException) { throw; }
         catch { /* 文件占用或读取失败，忽略 */ }
     }
-
-    private static readonly object IoLock = new();
 
     private static string Relative(string fullPath)
     {

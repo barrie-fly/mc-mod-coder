@@ -129,6 +129,9 @@ public static class CodeAssist
         "var","record","long","short","byte","char"
     };
 
+    /// <summary>标识符扫描（静态编译一次，补全每 350ms 触发一次，避免重复解析正则）。</summary>
+    private static readonly Regex WordRegex = new(@"[\w$]{3,64}", RegexOptions.Compiled);
+
     /// <summary>
     /// 文档词库补全：扫描当前代码中的全部标识符，按"前缀匹配优先 + 出现频次"排序，
     /// 让补全能感知你正在编写的类名、变量名与方法名。
@@ -140,7 +143,7 @@ public static class CodeAssist
             return result;
 
         var freq = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (Match m in Regex.Matches(code, @"[\w$]{3,64}"))
+        foreach (Match m in WordRegex.Matches(code))
         {
             var w = m.Value;
             if (JavaKeywords.Contains(w)) continue;

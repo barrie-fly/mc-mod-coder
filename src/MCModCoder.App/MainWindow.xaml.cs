@@ -1,3 +1,4 @@
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -15,6 +16,11 @@ public partial class MainWindow : Window
     private readonly Dictionary<string, UserControl> _views = new();
     private readonly DispatcherTimer _clock = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly DispatcherTimer _searchTimer = new() { Interval = TimeSpan.FromMilliseconds(160) };
+    /// <summary>当前搜索的取消源：输入变化时取消上一次扫描，避免旧结果覆盖新结果。</summary>
+    private CancellationTokenSource? _searchCts;
+    private int _searchVersion;
+    /// <summary>结果列表对应的关键词（Enter 时据此判断结果是否已过期）。</summary>
+    private string _renderedKeyword = "";
 
     /// <summary>导航按钮 → 完整文案（精简模式图标化后恢复用）</summary>
     private readonly Dictionary<RadioButton, string> _navButtons = new();
@@ -34,7 +40,7 @@ public partial class MainWindow : Window
         Closing += MainWindow_Closing;   // 有未保存代码时先确认，避免一键关闭丢失工作成果
         _clock.Tick += (_, _) => ClockText.Text = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
         _clock.Start();
-        _searchTimer.Tick += (_, _) => { _searchTimer.Stop(); RunGlobalSearch(); };
+        _searchTimer.Tick += (_, _) => { _searchTimer.Stop(); _ = RunGlobalSearchAsync(); };
 
         NavOverview.Checked += (_, _) => Navigate("overview");
         NavPixel.Checked += (_, _) => Navigate("pixel");
@@ -373,23 +379,55 @@ public partial class MainWindow : Window
         => OpenSelectedSearchHit();
 
     /// <summary>执行全局搜索：模块索引 + 项目资产 + 代码行 + AI 推荐（异步去抖后调用）</summary>
-    private void RunGlobalSearch()
+    private async Task RunGlobalSearchAsync()
     {
         var kw = GlobalSearchBox.Text?.Trim() ?? "";
         if (kw.Length == 0)
         {
+            _searchCts?.Cancel();
+            _renderedKeyword = "";
             SearchPopup.IsOpen = false;
             SearchResultsList.ItemsSource = null;
             return;
         }
 
-        var hits = WorkspaceSearch.Search(AppContext.CurrentProject, kw, 28);
+        var version = ++_searchVersion;
+        var cts = new CancellationTokenSource();
+        var previous = _searchCts;
+        _searchCts = cts;
+        previous?.Cancel();
+        previous?.Dispose();
+
+        List<WorkspaceSearchHit> hits;
+        try
+        {
+            // 文件扫描放到后台线程；输入继续变化时取消本次扫描
+            hits = await WorkspaceSearch.SearchAsync(AppContext.CurrentProject, kw, 28, cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;   // 已被更新的输入取代
+        }
+        catch (Exception ex)
+        {
+            AppContext.SetStatus("搜索失败：" + ex.Message);
+            return;
+        }
+        finally
+        {
+            if (ReferenceEquals(_searchCts, cts)) _searchCts = null;
+            cts.Dispose();
+        }
+
+        // 输入已变化 / 已有更新的一轮搜索：丢弃过期结果
+        if (version != _searchVersion || (GlobalSearchBox.Text?.Trim() ?? "") != kw) return;
 
         // AI 智能匹配：无结果或结果较少时追加推荐词条（点击即按推荐词搜索）
         if (hits.Count < 3)
             foreach (var s in SmartMatch.Recommend(kw, 3))
                 hits.Add(new WorkspaceSearchHit { Kind = "AI 推荐", Title = s.Text, Detail = s.Reason });
 
+        _renderedKeyword = kw;
         SearchResultsList.ItemsSource = hits;
         if (hits.Count > 0) SearchResultsList.SelectedIndex = 0;
         SearchPopup.IsOpen = true;
@@ -397,6 +435,14 @@ public partial class MainWindow : Window
 
     private void OpenSelectedSearchHit()
     {
+        // 结果还没跟上输入（防抖/扫描未完成）：先按当前关键词重新搜索，避免打开过期条目
+        var current = GlobalSearchBox.Text?.Trim() ?? "";
+        if (!string.Equals(_renderedKeyword, current, StringComparison.Ordinal))
+        {
+            _ = RunGlobalSearchAsync();
+            return;
+        }
+
         if (SearchResultsList.SelectedItem is not WorkspaceSearchHit hit) return;
         SearchPopup.IsOpen = false;
 

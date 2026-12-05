@@ -249,7 +249,16 @@ public partial class DevEnvView : UserControl
 
     // ================= 构建 =================
     private bool _building;   // 构建进行中（防重复点击）
+    private CancellationTokenSource? _buildCts;
     private void SetLog(string text) => BuildLog.AppendText(text + "\n");
+
+    /// <summary>停止构建：取消等待并终止 Gradle 进程树。</summary>
+    private void StopBuild_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_building) return;
+        _buildCts?.Cancel();
+        SetLog("⏹ 正在停止构建…");
+    }
 
     private async void Build_Click(object sender, RoutedEventArgs e)
     {
@@ -258,7 +267,10 @@ public partial class DevEnvView : UserControl
         if (p == null) { MessageBox.Show("请先打开项目。"); return; }
         _building = true;
         BtnBuild.IsEnabled = false;
+        BtnStopBuild.IsEnabled = true;
         BtnBuild.Content = "⏳ 构建中…";
+        using var cts = new CancellationTokenSource();
+        _buildCts = cts;
         try
         {
             BuildLog.Clear();
@@ -267,20 +279,25 @@ public partial class DevEnvView : UserControl
             string gradlew = Path.Combine(p.ProjectDir, "gradlew.bat");
             if (File.Exists(gradlew))
             {
-                await RunGradleAsync(p, gradlew);
+                await RunGradleAsync(p, gradlew, cts.Token);
             }
             else
             {
                 SetLog("未检测到 gradlew.bat，执行内置模拟构建流程（生成 Gradle Wrapper 后可进行真实构建）：");
-                await SimulateBuildAsync(p);
+                await SimulateBuildAsync(p, ct: cts.Token);
             }
 
             if (RunClientCheck.IsChecked == true)
             {
                 SetLog("\n[启动] runClient（如已配置 Forge/Fabric 运行环境将拉起游戏客户端）…");
-                await SimulateBuildAsync(p, runClient: true);
+                await SimulateBuildAsync(p, runClient: true, ct: cts.Token);
             }
             SetLog($"[{DateTime.Now:HH:mm:ss}] 构建流程结束。");
+        }
+        catch (OperationCanceledException)
+        {
+            SetLog($"⏹ 构建已停止（{DateTime.Now:HH:mm:ss}）。");
+            AppContext.SetStatus("构建已停止");
         }
         catch (Exception ex)
         {
@@ -289,15 +306,16 @@ public partial class DevEnvView : UserControl
         }
         finally
         {
+            _buildCts = null;
             _building = false;
             BtnBuild.IsEnabled = true;
+            BtnStopBuild.IsEnabled = false;
             BtnBuild.Content = "🔨 一键构建";
         }
     }
 
-    private async Task RunGradleAsync(McProject p, string gradlew)
+    private async Task RunGradleAsync(McProject p, string gradlew, CancellationToken ct)
     {
-        var tcs = new TaskCompletionSource<bool>();
         var psi = new ProcessStartInfo
         {
             FileName = "cmd.exe",
@@ -312,16 +330,27 @@ public partial class DevEnvView : UserControl
         proc.ErrorDataReceived += (_, ev) => { if (ev.Data != null) Dispatcher.BeginInvoke(() => SetLog("[stderr] " + ev.Data)); };
         proc.BeginOutputReadLine();
         proc.BeginErrorReadLine();
-        await Task.Run(() => { proc.WaitForExit(); tcs.TrySetResult(true); });
+
+        try
+        {
+            await proc.WaitForExitAsync(ct);
+        }
+        catch (OperationCanceledException)
+        {
+            // 连同 cmd → gradle → java 子进程一起结束，避免后台残留占用构建目录
+            try { proc.Kill(entireProcessTree: true); } catch { }
+            throw;
+        }
+
         SetLog(proc.ExitCode == 0 ? "✔ Gradle 构建成功。" : $"✖ Gradle 构建失败（退出码 {proc.ExitCode}）。请检查上方日志。");
     }
 
-    private async Task SimulateBuildAsync(McProject p, bool runClient = false)
+    private async Task SimulateBuildAsync(McProject p, bool runClient = false, CancellationToken ct = default)
     {
         SetLog("> configure build ……");
-        await Task.Delay(300);
+        await Task.Delay(300, ct);
         SetLog($"> Java {p.Build.JavaVersion} · Loader {p.ModLoader} · MC {p.McVersion}");
-        await Task.Delay(300);
+        await Task.Delay(300, ct);
 
         int javaFiles = 0;
         try
@@ -332,11 +361,12 @@ public partial class DevEnvView : UserControl
         SetLog($"> compileJava：编译 {javaFiles} 个 Java 源文件");
         for (int i = 0; i <= 4; i++)
         {
-            await Task.Delay(160);
+            ct.ThrowIfCancellationRequested();
+            await Task.Delay(160, ct);
             SetLog($"  ▏编译进度 {i * 25}%");
         }
         SetLog("> processResources：打包资源（纹理 / 模型 / 配方数据包）");
-        await Task.Delay(300);
+        await Task.Delay(300, ct);
         string jar = Path.Combine(p.ProjectDir, p.Build.OutputDir, $"{p.ModId}-1.0.0.jar");
         SetLog($"> 将生成：{jar}（模拟输出，磁盘上不会产生真实 jar 文件）");
         SetLog(runClient ? "✔ 模拟构建完成（未产出真实 jar——安装 JDK 与 Gradle Wrapper 后执行「一键构建」即可进行真实构建）。"

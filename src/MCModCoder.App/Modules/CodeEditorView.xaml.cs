@@ -22,6 +22,7 @@ public partial class CodeEditorView : UserControl
     private readonly DispatcherTimer _highlightTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly DispatcherTimer _aiTimer = new() { Interval = TimeSpan.FromMilliseconds(350) };
     private readonly DispatcherTimer _reviewTimer = new() { Interval = TimeSpan.FromMilliseconds(800) };
+    private readonly DispatcherTimer _checkTimer = new() { Interval = TimeSpan.FromMilliseconds(400) };
     private List<CodeSnippet> _userSnippets = new();
     private string? _lastOp;   // 最近开发操作（供 AI 助手做上下文感知）
 
@@ -43,12 +44,28 @@ public partial class CodeEditorView : UserControl
         "Entity","LivingEntity","World","NBTTagCompound","GameRegistry","ObjectHolder","EventBusSubscriber"
     };
 
+    /// <summary>语法高亮分词语法（静态编译一次：原实现每次高亮都新建 Compiled 正则，大文件下开销明显）。</summary>
+    private static readonly Regex TokenRegex = new(
+        @"(?<comment>//[^\n]*|/\*.*?\*/)" +
+        @"|(?<string>@?""(?:\\.|[^""\\])*""|'(?:\\.|[^'\\])*')" +
+        @"|(?<annot>@\w+)" +
+        @"|(?<mctype>\b(?:" + string.Join("|", McTypes) + @")\b)" +
+        @"|(?<kw>\b(?:" + string.Join("|", Keywords) + @")\b)" +
+        @"|(?<num>\b\d+(?:\.\d+)?[fFdDlL]?\b)",
+        RegexOptions.Compiled | RegexOptions.Singleline);
+
+    /// <summary>去掉注释与字符串字面量，避免其中的括号干扰静态检查。</summary>
+    private static readonly Regex NoiseRegex = new(
+        @"//[^\n]*|/\*[\s\S]*?\*/|@?""(?:\\.|[^""\\])*""|'(?:\\.|[^'\\])*'",
+        RegexOptions.Compiled);
+
     public CodeEditorView()
     {
         InitializeComponent();
         _highlightTimer.Tick += (_, _) => { _highlightTimer.Stop(); Highlight(); };
         _aiTimer.Tick += (_, _) => { _aiTimer.Stop(); ShowAiSuggestions(); };
         _reviewTimer.Tick += (_, _) => { _reviewTimer.Stop(); RefreshAssistant(); };
+        _checkTimer.Tick += (_, _) => { _checkTimer.Stop(); CheckErrors(); };
         LoadSnippets();
         SetStarterCode();
         RefreshAssistant();
@@ -209,7 +226,9 @@ public class ExampleEvents {
         _reviewTimer.Stop();
         if (AiToggle.IsChecked == true) _aiTimer.Start();
         if (InsightToggle.IsChecked == true) _reviewTimer.Start();
-        CheckErrors();
+        // 静态检查去抖：每敲一个字符都全量扫描会让大文件明显卡顿
+        _checkTimer.Stop();
+        _checkTimer.Start();
     }
 
     private void ScheduleHighlight()
@@ -236,14 +255,7 @@ public class ExampleEvents {
 
     private void ApplyTokens(FlowDocument doc, string norm)
     {
-        var pattern = new Regex(
-            @"(?<comment>//[^\n]*|/\*.*?\*/)" +
-            @"|(?<string>@?""(?:\\.|[^""\\])*""|'(?:\\.|[^'\\])*')" +
-            @"|(?<annot>@\w+)" +
-            @"|(?<mctype>\b(?:" + string.Join("|", McTypes) + @")\b)" +
-            @"|(?<kw>\b(?:" + string.Join("|", Keywords) + @")\b)" +
-            @"|(?<num>\b\d+(?:\.\d+)?[fFdDlL]?\b)",
-            RegexOptions.Compiled | RegexOptions.Singleline);
+        var pattern = TokenRegex;
 
         var tokens = new List<(int start, int len, Brush brush)>();
         foreach (Match m in pattern.Matches(norm))
@@ -298,8 +310,19 @@ public class ExampleEvents {
     {
         var errors = new List<string>();
         string text = GetText();
+        // 大文件跳过（与高亮阈值一致），避免静态检查拖慢编辑
+        if (text.Length > 300_000)
+        {
+            ErrorList.ItemsSource = errors;
+            ErrorSummary.Text = "文件较大，已跳过静态检查";
+            ErrorSummary.Foreground = FindResource("TextDimBrush") as Brush ?? Brushes.Gray;
+            return;
+        }
+
+        // 先剔除注释与字符串，避免其中的括号被误判为语法错误
+        var sanitized = NoiseRegex.Replace(text, " ");
         int braces = 0, parens = 0, brackets = 0;
-        foreach (var c in text)
+        foreach (var c in sanitized)
         {
             if (c == '{') braces++; else if (c == '}') braces--;
             if (c == '(') parens++; else if (c == ')') parens--;
