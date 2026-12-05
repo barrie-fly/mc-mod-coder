@@ -173,6 +173,8 @@ public partial class App : Application
                 AppendException(sb, ex);
             }
 
+            SmokeRecipeEditorPages(asm, sb, ref failed);
+
             sb.AppendLine(failed == 0 ? "== 全部通过 ==" : $"== {failed} 个失败 ==");
         }
         catch (Exception ex)
@@ -186,6 +188,135 @@ public partial class App : Application
             File.WriteAllText(resultPath, sb.ToString(), Encoding.UTF8);
         }
         catch { }
+    }
+
+    /// <summary>
+    /// 深入冒烟：把配方编辑器的 12 种配方类型逐个真实构建一遍。
+    /// 页面构造通过不等于编辑器可用——BuildEditor 会按类型动态生成控件，
+    /// 模组机器/仪式/自定义这类分支曾长期没有任何渲染路径，必须单独验证。
+    /// </summary>
+    private static void SmokeRecipeEditorPages(System.Reflection.Assembly asm, StringBuilder sb, ref int failed)
+    {
+        var viewType = asm.GetType("MCModCoder.Modules.RecipeEditorView");
+        if (viewType == null) { sb.AppendLine("SKIP  未找到 RecipeEditorView"); return; }
+
+        var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        var currentField = viewType.GetField("_current", flags);
+        var build = viewType.GetMethod("BuildEditor", flags);
+        var validate = viewType.GetMethod("Validate", flags);
+        if (currentField == null || build == null) { sb.AppendLine("SKIP  配方编辑器缺少可探测的私有成员"); return; }
+
+        object? view = null;
+        try { view = Activator.CreateInstance(viewType); }
+        catch (Exception ex)
+        {
+            failed++;
+            sb.AppendLine("FAIL  配方编辑器实例化");
+            AppendException(sb, ex);
+            return;
+        }
+
+        var samples = new List<(string Label, Core.Models.RecipeDefinition Recipe)>();
+        foreach (var ty in Enum.GetValues<Core.Models.RecipeType>())
+            samples.Add(($"配方编辑器 / {ty}", BuildSampleRecipe(ty)));
+
+        // 多阶段模板走的是另一套编辑器（阶段列表），单独覆盖
+        var staged = BuildSampleRecipe(Core.Models.RecipeType.Ritual);
+        staged.SchemaId = "mcmcoder:stages";
+        staged.MachineInputs.Clear();
+        staged.Stages.Add(new Core.Models.RecipeStage
+        {
+            Note = "第一阶段：压制",
+            Inputs = { new Core.Models.RecipeStack { Item = "minecraft:iron_ingot", Count = 2 } },
+            Outputs = { new Core.Models.ResultSpec { Item = "create:iron_sheet" } }
+        });
+        staged.Stages.Add(new Core.Models.RecipeStage
+        {
+            Note = "第二阶段：组装",
+            Inputs = { new Core.Models.RecipeStack { Item = "create:iron_sheet" } },
+            Outputs = { new Core.Models.ResultSpec { Item = "yourmod:piggy_cat" } }
+        });
+        samples.Add(("配方编辑器 / 多阶段（猪咪）", staged));
+
+        foreach (var (label, recipe) in samples)
+        {
+            try
+            {
+                currentField.SetValue(view, recipe);
+                build.Invoke(view, null);
+                try { validate?.Invoke(view, new object[] { false }); } catch { /* 校验面板不影响渲染结论 */ }
+                sb.AppendLine($"OK    {label}");
+            }
+            catch (Exception ex)
+            {
+                failed++;
+                sb.AppendLine($"FAIL  {label}");
+                AppendException(sb, ex);
+            }
+        }
+    }
+
+    /// <summary>为每种配方类型造一份"有内容"的样例，确保渲染到真实数据分支</summary>
+    private static Core.Models.RecipeDefinition BuildSampleRecipe(Core.Models.RecipeType ty)
+    {
+        var r = new Core.Models.RecipeDefinition
+        {
+            Id = "smoke:sample",
+            Type = ty,
+            Category = "常规",
+            Result = new Core.Models.ResultSpec { Item = "minecraft:diamond", Count = 2 }
+        };
+        switch (ty)
+        {
+            case Core.Models.RecipeType.CraftingShaped:
+                r.Pattern = new List<string> { "XX ", "## ", "   " };
+                r.Key["X"] = new Core.Models.IngredientSpec { Item = "minecraft:iron_ingot" };
+                r.Key["#"] = new Core.Models.IngredientSpec { Tag = "#minecraft:planks" };
+                break;
+            case Core.Models.RecipeType.CraftingShapeless:
+                r.ShapelessIngredients.Add(new Core.Models.IngredientSpec { Item = "minecraft:stick" });
+                r.ShapelessIngredients.Add(new Core.Models.IngredientSpec { Tag = "#minecraft:planks" });
+                break;
+            case Core.Models.RecipeType.Smelting:
+            case Core.Models.RecipeType.Blasting:
+            case Core.Models.RecipeType.Smoking:
+            case Core.Models.RecipeType.CampfireCooking:
+            case Core.Models.RecipeType.Stonecutting:
+                r.Ingredient = new Core.Models.IngredientSpec { Item = "minecraft:iron_ore" };
+                break;
+            case Core.Models.RecipeType.Smithing:
+                r.Template = new Core.Models.IngredientSpec { Item = "minecraft:netherite_upgrade_smithing_template" };
+                r.Base = new Core.Models.IngredientSpec { Item = "minecraft:diamond_pickaxe" };
+                r.Addition = new Core.Models.IngredientSpec { Item = "minecraft:netherite_ingot" };
+                break;
+            case Core.Models.RecipeType.Brewing:
+                r.Ingredient = new Core.Models.IngredientSpec { Item = "minecraft:nether_wart" };
+                r.BrewingBase = new Core.Models.IngredientSpec { Item = "minecraft:potion" };
+                break;
+            case Core.Models.RecipeType.Machine:
+                // 必须带 SchemaId，否则走的是「未选模板」分支，摸不到 schema 驱动的字段
+                r.SchemaId = "create:crushing";
+                r.ProcessTime = 120;
+                r.MachineInputs.Add(new Core.Models.RecipeStack { Item = "minecraft:iron_ingot", Count = 2 });
+                r.MachineInputs.Add(new Core.Models.RecipeStack { Tag = "#minecraft:coals", Count = 1 });
+                r.MachineOutputs.Add(new Core.Models.ResultSpec { Item = "create:crushed_iron", Count = 1 });
+                r.MachineOutputs.Add(new Core.Models.ResultSpec { Item = "create:iron_dust", Count = 1, Chance = 0.25 });
+                break;
+            case Core.Models.RecipeType.Ritual:
+                r.SchemaId = "thaumcraft:infusion";
+                r.Research = "BASE";
+                r.Aspects["ignis"] = 8;
+                r.Aspects["terra"] = 4;
+                r.MachineInputs.Add(new Core.Models.RecipeStack { Item = "minecraft:iron_ingot" });
+                r.MachineInputs.Add(new Core.Models.RecipeStack { Item = "minecraft:gold_ingot", Count = 4 });
+                r.MachineOutputs.Add(new Core.Models.ResultSpec { Item = "thaumcraft:thaumium_ingot" });
+                break;
+            case Core.Models.RecipeType.Custom:
+                r.CustomType = "ars_nouveau:imbuement";
+                r.ExtraJson = "{\n  \"input\": { \"item\": \"minecraft:gold_ingot\" },\n  \"output\": { \"item\": \"yourmod:gold_dust\", \"count\": 2 }\n}";
+                break;
+        }
+        return r;
     }
 
     /// <summary>展开异常链（含内部异常与关键堆栈）</summary>

@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using MCModCoder.Core.Models;
+using MCModCoder.Core.Serialization;
 
 namespace MCModCoder.Core.Validation;
 
@@ -33,15 +34,18 @@ public static partial class RecipeValidator
         else if (!IdRegex().IsMatch(r.Id))
             Err($"配方 ID \"{r.Id}\" 含非法字符。", "ID 只能使用小写字母、数字、下划线、点、横线和斜杠。");
 
-        // 通用：产物检查
-        if (string.IsNullOrEmpty(r.Result.Item) || r.Result.Item == "minecraft:air")
-            Err("产物（result）为空。", "请在产物栏选择或输入有效物品 ID，如 minecraft:diamond_sword。");
-        else if (!IdRegex().IsMatch(r.Result.Item))
-            Warn($"产物 ID \"{r.Result.Item}\" 格式异常。", "产物 ID 应形如 命名空间:路径（全小写）。");
-        if (r.Result.Count < 1)
-            Err("产物数量小于 1。", "产物数量至少为 1。");
-        else if (r.Result.Count > 64 && r.Type != RecipeType.Stonecutting)
-            Warn($"产物数量 {r.Result.Count} 超过一组（64）。", "超过 64 的数量在游戏中可能出现异常，建议 ≤ 64。");
+        // 通用：产物检查（机器/仪式/Custom 各自有专门规则）
+        if (!r.Type.IsModded())
+        {
+            if (string.IsNullOrEmpty(r.Result.Item) || r.Result.Item == "minecraft:air")
+                Err("产物（result）为空。", "请在产物栏选择或输入有效物品 ID，如 minecraft:diamond_sword。");
+            else if (!IdRegex().IsMatch(r.Result.Item))
+                Warn($"产物 ID \"{r.Result.Item}\" 格式异常。", "产物 ID 应形如 命名空间:路径（全小写）。");
+            if (r.Result.Count < 1)
+                Err("产物数量小于 1。", "产物数量至少为 1。");
+            else if (r.Result.Count > 64 && r.Type != RecipeType.Stonecutting)
+                Warn($"产物数量 {r.Result.Count} 超过一组（64）。", "超过 64 的数量在游戏中可能出现异常，建议 ≤ 64。");
+        }
 
         switch (r.Type)
         {
@@ -117,9 +121,177 @@ public static partial class RecipeValidator
                     Warn("未设置底酒（base）。", "酿造台通常以水瓶/粗制药水为基底，如 minecraft:potion。");
                 break;
             }
+            case RecipeType.Machine:
+                ValidateModded(RecipeType.Machine);
+                break;
+
+            case RecipeType.Ritual:
+                ValidateModded(RecipeType.Ritual);
+                break;
+
+            case RecipeType.Custom:
+            {
+                if (!IdRegex().IsMatch(r.CustomType))
+                    Err($"自定义 type \"{r.CustomType}\" 不合法。",
+                        "应为 命名空间:路径，如 ars_nouveau:imbuement / create:pressing。");
+                else if (r.CustomType.StartsWith("yourmod:"))
+                    Warn("自定义 type 仍为占位值。", "请替换为目标模组真实的 recipe type ID。");
+
+                if (!string.IsNullOrWhiteSpace(r.ExtraJson))
+                {
+                    if (!IsValidJsonObject(r.ExtraJson, out var jsonErr))
+                        Err("配方 JSON 不是合法对象。", "解析错误：" + jsonErr);
+                    else
+                        Info("该配方以原始 JSON 原样导出。", "自定义类型不做任何字段改写，模组私有字段全部保留。");
+                }
+                else
+                {
+                    Warn("未提供配方 JSON。", "选「自定义」时必须填入完整配方 JSON，否则导出结果缺字段、模组不会加载。");
+                }
+                break;
+            }
+        }
+
+        // ---- 模组配方：必须命中真实 schema，不再用「通用结构 + ExtraJson 合并」兜底 ----
+        void ValidateModded(RecipeType kind)
+        {
+            if (string.IsNullOrWhiteSpace(r.SchemaId))
+            {
+                Err("未选择模组配方模板。",
+                    kind == RecipeType.Machine
+                        ? "在上方「配方模板」里选择目标模组的配方类型（如 Create 压板 create:pressing）；通用结构写出去模组不认。"
+                        : "在上方「配方模板」里选择目标模组的仪式类型（如 Botania 符文祭坛 botania:runic_altar）。");
+                return;
+            }
+
+            var schema = ModRecipeSchemas.Find(r.SchemaId);
+            if (schema == null)
+            {
+                Err($"内置列表里没有模板 \"{r.SchemaId}\"。",
+                    "请从模板下拉重新选择；若目标模组尚未支持，改用「自定义」类型原样保存 JSON。");
+                return;
+            }
+            if (schema.Kind != kind)
+                Err($"模板 {schema.Id} 属于「{schema.Kind.DisplayName()}」，与当前配方类型不一致。",
+                    "保持配方类型与模板同类，或换一个匹配的模板。");
+
+            var inputs = r.MachineInputs.Concat(r.RitualOfferings).Where(x => !x.IsEmpty).ToList();
+            foreach (var i in inputs)
+            {
+                var id = i.Tag ?? i.Item ?? "";
+                if (!IdRegex().IsMatch(i.Tag != null ? id[1..] : id))
+                    Err($"材料 \"{id}\" 格式不合法。", "物品/标签 ID 应形如 命名空间:路径。");
+                if (i.Count < 1)
+                    Err($"材料 \"{id}\" 数量小于 1。", "请把数量设为 ≥ 1。");
+                else if (i.Count > 64)
+                    Warn($"材料 \"{id}\" 数量 {i.Count} 超过一组。", "单槽超过 64 的物品在多数机器中会被拒绝。");
+            }
+            CheckInputCount(schema.Id, inputs.Count);
+
+            if (!schema.HasStages)
+            {
+                // MachineOutputs 是模组配方唯一的产物来源（Result 只是显示镜像，不作为兜底）
+                var outputs = r.MachineOutputs.Where(o => !RecipeJson.IsAir(o.Item)).ToList();
+
+                if (outputs.Count == 0)
+                    Err("该模板没有任何产物。", $"「{schema.Mod} · {schema.Name}」必须至少产出 1 个物品。");
+                foreach (var o in outputs)
+                {
+                    if (!IdRegex().IsMatch(o.Item))
+                        Err($"产物 \"{o.Item}\" 格式不合法。", "应形如 命名空间:路径（全小写）。");
+                    if (o.Count < 1)
+                        Err($"产物 \"{o.Item}\" 数量小于 1。", "产物数量至少为 1。");
+                    if (schema.HasChance)
+                    {
+                        if (o.Chance is <= 0 or > 1)
+                            Err($"产物 \"{o.Item}\" 的概率 {o.Chance} 不在 (0,1] 区间。", "必出请填 1，概率产出填 0.01~0.99。");
+                        else if (o.Chance < 1)
+                            Info($"产物 \"{o.Item}\" 为概率产出（{o.Chance:P0}）。", "该模板支持 chance 字段。");
+                    }
+                    else if (o.Chance < 1)
+                        Warn($"模板 \"{schema.Id}\" 不支持概率产出。", $"产物 \"{o.Item}\" 的概率会被忽略，请改为 1。");
+                }
+            }
+            else
+            {
+                if (r.Stages.Count == 0)
+                    Err("多阶段配方没有任何阶段。", "请至少添加 1 个阶段，并为每个阶段填写输入与产出。");
+                for (int i = 0; i < r.Stages.Count; i++)
+                {
+                    var st = r.Stages[i];
+                    if (st.Inputs.All(x => x.IsEmpty) && st.Outputs.All(o => RecipeJson.IsAir(o.Item)))
+                        Err($"第 {i + 1} 阶段既没有输入也没有产出。", "删除该阶段，或补齐材料与产物。");
+                    if (st.Outputs.All(o => RecipeJson.IsAir(o.Item)))
+                        Warn($"第 {i + 1} 阶段没有产出。", "中间阶段通常也需要产出，否则链条会断开。");
+                }
+            }
+
+            if (schema.HasTime && r.ProcessTime <= 0)
+                Err($"处理时间为 {r.ProcessTime} 刻。", "处理时间必须 > 0；20 刻 = 1 秒。");
+            if (schema.HasEnergy && r.EnergyPerTick < 0)
+                Err($"能量为负数（{r.EnergyPerTick}）。", "能量应为 ≥ 0 的整数。");
+            if (schema.HasHeat && r.HeatRequirement is not ("heated" or "superheated"))
+                Warn($"模板 \"{schema.Id}\" 的加热要求写成了 \"{r.HeatRequirement}\"。", "只能填 heated 或 superheated；留空表示不需要加热。");
+            if (schema.HasMana && r.Mana <= 0)
+                Warn("魔力消耗为 0。", "符文祭坛的 mana 字段通常为一个正整数，0 可能导致祭坛拒绝执行。");
+            if (schema.HasBlood && r.Blood <= 0)
+                Warn("LP 消耗为 0。", "血之祭坛通常需要正整数 blood 值。");
+            if (schema.HasTier && r.RitualTier < 1)
+                Err($"祭坛等级为 {r.RitualTier}。", "等级从 1 开始。");
+            if (schema.HasAspects && r.Aspects.Count == 0)
+                Warn("未填写要素需求（aspects）。", "神秘时代注魔必须给出至少一种要素，如 ignis=8。");
+            if (schema.HasResearch && string.IsNullOrWhiteSpace(r.Research))
+                Info("未设置 research。", "留空表示无需研究解锁；需要前置研究时填研究键，如 BASE。");
+            if (schema.HasTool && string.IsNullOrWhiteSpace(r.ToolTag))
+                Warn("未设置工具/催化剂标签。", "该模板的 tool/reagent 字段为核心字段，留空会导致配方无法匹配。");
+
+            if (r.UnsupportedKeys.Count > 0)
+                Warn($"该配方包含 {r.UnsupportedKeys.Count} 个「{schema.Id}」未建模的字段：{string.Join(", ", r.UnsupportedKeys)}。",
+                    "这些字段导出时会丢失；若必须原样保留，请改用「自定义」类型。");
+        }
+
+        void CheckInputCount(string schemaId, int count)
+        {
+            switch (schemaId)
+            {
+                case "create:pressing":
+                case "botania:runic_altar":
+                case "botania:petal_apothecary":
+                    if (count == 0) Err("该模板需要材料。", "请至少添加一项材料。");
+                    break;
+                case "create:deploying":
+                case "mekanism:combining":
+                    if (count != 2)
+                        Err($"模板 \"{schemaId}\" 需要恰好 2 项输入，当前 {count} 项。", "例如：被加工物 + 手持物 / 主输入 + 附加输入。");
+                    break;
+                default:
+                    if (count == 0) Err("该模板需要材料。", "请至少添加一项材料。");
+                    break;
+            }
         }
 
         return issues;
+    }
+
+    /// <summary>校验一段文本是否为合法的 JSON 对象（不以数组/标量作为扩展字段）</summary>
+    private static bool IsValidJsonObject(string text, out string error)
+    {
+        error = "";
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(text);
+            if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object)
+            {
+                error = "根节点必须是 JSON 对象（以 { 开头），不能是数组或单个值。";
+                return false;
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
     }
 
     /// <summary>批量验证并汇总（ID 为空或重复时自动去重并编号，不再抛出异常）</summary>

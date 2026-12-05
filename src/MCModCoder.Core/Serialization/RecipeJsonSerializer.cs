@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using MCModCoder.Core.Models;
+using static MCModCoder.Core.Serialization.RecipeJson;
 
 namespace MCModCoder.Core.Serialization;
 
@@ -15,9 +16,38 @@ public static class RecipeJsonSerializer
         TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver(),
     };
 
-    /// <summary>导出为 Minecraft 数据包格式 JSON</summary>
-    public static string ToDatapackJson(RecipeDefinition r)
+    /// <summary>
+    /// 导出为 Minecraft 数据包格式 JSON（机器/仪式/自定义模组配方同样适用）。
+    /// 机器/仪式必须命中真实的模组 schema；命中不了时返回 <c>null</c>——
+    /// 宁可明确失败，也不生成"看着像配方、实际模组不认"的假结构。
+    /// </summary>
+    public static string? ToDatapackJson(RecipeDefinition r)
     {
+        // 自定义类型：原样输出用户编辑过的完整 JSON，避免丢掉模组私有字段
+        if (r.Type == RecipeType.Custom)
+        {
+            var raw = TryParseObject(r.ExtraJson);
+            if (raw != null)
+            {
+                if (!raw.ContainsKey("type") && !string.IsNullOrWhiteSpace(r.CustomType))
+                    raw["type"] = r.CustomType;
+                return raw.ToJsonString(Indent);
+            }
+            var fallback = new JsonObject
+            {
+                ["type"] = string.IsNullOrWhiteSpace(r.CustomType) ? "yourmod:custom_recipe" : r.CustomType
+            };
+            if (!IsAir(r.Result.Item)) fallback["result"] = ResultJson(r.Result);
+            return fallback.ToJsonString(Indent);
+        }
+
+        // 机器 / 仪式：交给模组 schema 适配器，字段完全由目标模组决定
+        if (r.Type.IsModded())
+        {
+            var built = ModRecipeSchemas.Build(r);
+            return built?.ToJsonString(Indent);
+        }
+
         var root = new JsonObject { ["type"] = r.Type.ToJsonType() };
 
         switch (r.Type)
@@ -53,7 +83,7 @@ public static class RecipeJsonSerializer
                 root["ingredient"] = IngJson(r.Ingredient);
                 root["count"] = Math.Max(1, r.Result.Count);
                 root["result"] = r.Result.Item;
-                goto End;
+                return root.ToJsonString(Indent);
             }
             case RecipeType.Smithing:
             {
@@ -71,34 +101,64 @@ public static class RecipeJsonSerializer
             }
         }
 
-        if (r.Type != RecipeType.Stonecutting)
-        {
-            var result = new JsonObject { ["item"] = r.Result.Item };
-            if (r.Result.Count != 1) result["count"] = Math.Max(1, r.Result.Count);
-            if (!string.IsNullOrEmpty(r.Result.Nbt)) result["nbt"] = r.Result.Nbt;
-            root["result"] = result;
-        }
+        if (!IsAir(r.Result.Item))
+            root["result"] = ResultJson(r.Result);
 
-        End:
         return root.ToJsonString(Indent);
     }
 
-    private static JsonNode IngJson(IngredientSpec ing)
-    {
-        if (!string.IsNullOrEmpty(ing.Tag)) return ing.Tag;
-        return ing.Item ?? "minecraft:air";
-    }
-
     /// <summary>从 JSON（数据包或工作台格式）解析配方</summary>
-    public static RecipeDefinition? FromJson(string id, string json)
+    public static RecipeDefinition? FromJson(string id, string? json)
     {
+        if (string.IsNullOrWhiteSpace(json)) return null;
         try
         {
             var node = JsonNode.Parse(json);
             if (node is not JsonObject root) return null;
             var r = new RecipeDefinition { Id = id };
-            r.Type = RecipeTypeMap.FromJsonType(GetStr(root, "type") ?? "minecraft:crafting_shaped");
+            var typeStr = GetStr(root, "type") ?? "minecraft:crafting_shaped";
 
+            // 1) 已知模组：走该模组的精确 schema，字段一一对应
+            var schema = ModRecipeSchemas.Match(typeStr, root);
+            if (schema != null)
+            {
+                r.Type = schema.Kind;
+                r.SchemaId = schema.Id;
+                ModRecipeSchemas.Fill(schema, r, root);
+                r.CookingTime = GetInt(root, "cookingtime", 200);
+                r.Experience = GetDouble(root, "experience", 0.1);
+                return r;
+            }
+
+            // 2) 本工具自己的占位类型（历史文件）：保留类型，等待用户选 schema
+            var mapped = RecipeTypeMap.FromJsonType(typeStr);
+            if (mapped is RecipeType.Machine or RecipeType.Ritual)
+            {
+                r.Type = mapped;
+                r.SchemaId = "";
+                r.MachineInputs = ParseStacks(root["ingredients"] as JsonArray ?? root["inputs"] as JsonArray);
+                r.MachineOutputs = ParseResults(root["results"] as JsonArray ?? root["outputs"] as JsonArray);
+                if (r.MachineOutputs.Count == 0 && root["result"] != null)
+                    r.MachineOutputs.Add(ParseResultNode(root["result"]));
+                r.Result = r.MachineOutputs.FirstOrDefault() ?? new ResultSpec();
+                r.ExtraJson = root.ToJsonString(Indent);
+                return r;
+            }
+
+            // 3) 完全未知的模组配方：不做"强转 3×3"，也不塞进机器结构，
+            //    明确存为「自定义」并原样保留整份 JSON，再由用户决定映射到哪个 schema。
+            if (mapped == RecipeType.Custom)
+            {
+                r.Type = RecipeType.Custom;
+                r.CustomType = typeStr;
+                r.ExtraJson = root.ToJsonString(Indent);
+                var res0 = root["result"] ?? root["output"];
+                if (res0 is JsonObject) r.Result = ParseResultNode(res0);
+                return r;
+            }
+
+            // 4) 原版配方
+            r.Type = mapped;
             if (root["pattern"] is JsonArray pat)
             {
                 r.Pattern = pat.Select(p =>
@@ -117,6 +177,7 @@ public static class RecipeJsonSerializer
                     if (!string.IsNullOrEmpty(ch) && ch.Length == 1)   // 忽略多字符键（无法对应图案字符）
                         r.Key[ch] = ParseIng(v);
             }
+
             if (root["ingredients"] is JsonArray ingArr)
             {
                 r.ShapelessIngredients.Clear();
@@ -136,13 +197,14 @@ public static class RecipeJsonSerializer
             if (root["template"] != null) r.Template = ParseIng(root["template"]);
 
             var res = root["result"];
-            if (res is JsonObject resObj)
+            if (res is JsonObject)
+                r.Result = ParseResultNode(res);
+            else if (res is JsonValue resValue && resValue.TryGetValue<string>(out var resId))
             {
-                r.Result.Item = GetStr(resObj, "item") ?? GetStr(resObj, "id") ?? "minecraft:stone";
-                r.Result.Count = GetInt(resObj, "count", 1);
-                r.Result.Nbt = GetStr(resObj, "nbt");
+                r.Result.Item = resId;
+                r.Result.Count = GetInt(root, "count", 1);
             }
-            else if (res != null && r.Type == RecipeType.Stonecutting)
+            else if (r.Type == RecipeType.Stonecutting && res != null)
             {
                 r.Result.Item = GetStr(root, "result") ?? "minecraft:stone";
                 r.Result.Count = GetInt(root, "count", 1);
@@ -159,60 +221,25 @@ public static class RecipeJsonSerializer
         }
     }
 
-    // ---- 容错取值辅助：字段类型异常（字符串数字 / 浮点整数）时不再导致整体解析失败 ----
-    private static string? GetStr(JsonObject o, string name)
-    {
-        if (o[name] is not JsonValue v) return null;
-        if (v.TryGetValue<string>(out var s)) return s;
-        if (v.TryGetValue<double>(out var d)) return d.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        return null;
-    }
-
-    private static int GetInt(JsonObject o, string name, int def)
-    {
-        if (o[name] is not JsonValue v) return def;
-        if (v.TryGetValue<int>(out var i)) return i;
-        if (v.TryGetValue<double>(out var d)) return (int)Math.Round(d);
-        if (v.TryGetValue<string>(out var s) && int.TryParse(s, out var p)) return p;
-        return def;
-    }
-
-    private static double GetDouble(JsonObject o, string name, double def)
-    {
-        if (o[name] is not JsonValue v) return def;
-        if (v.TryGetValue<double>(out var d)) return d;
-        if (v.TryGetValue<string>(out var s) && double.TryParse(s, System.Globalization.CultureInfo.InvariantCulture, out var p)) return p;
-        return def;
-    }
-
-    private static IngredientSpec ParseIng(JsonNode? n)
-    {
-        if (n == null) return new IngredientSpec();
-        if (n is JsonArray arr)  // 数组配料取第一个
-            return ParseIng(arr.FirstOrDefault());
-        if (n is JsonObject obj)
-        {
-            // 原版数据包配料对象：{ "item": "minecraft:stick" } 或 { "tag": "minecraft:planks" }。
-            // 旧实现直接 GetValue<string>() 会抛 InvalidOperationException，导致整份配方解析失败。
-            var item = GetStr(obj, "item");
-            if (!string.IsNullOrEmpty(item)) return new IngredientSpec { Item = item };
-            var tag = GetStr(obj, "tag");
-            if (!string.IsNullOrEmpty(tag))
-                return new IngredientSpec { Tag = tag.StartsWith('#') ? tag : "#" + tag };
-            return new IngredientSpec();
-        }
-        try { return IngredientSpec.Parse(n.GetValue<string>()); }
-        catch { return new IngredientSpec(); }
-    }
-
     /// <summary>
     /// 数据包配方目录名：1.21（数据包格式 48）起由 recipes 更名为 recipe，其余版本仍用 recipes。
     /// </summary>
     public static string FolderName(int dataPackFormat) => dataPackFormat >= 48 ? "recipe" : "recipes";
 
+    /// <summary>批量导出（跳过无法生成 JSON 的配方，如未选 schema 的机器/仪式）</summary>
+    public static List<string> ExportToDatapack(IEnumerable<RecipeDefinition> recipes, string datapackRoot,
+        string nameSpace, int packFormat, out List<string> skipped)
+        => ExportCore(recipes, datapackRoot, nameSpace, packFormat, out skipped);
+
     /// <summary>批量导出到数据包目录结构 data/&lt;ns&gt;/recipe(s)/&lt;path&gt;.json（路径净化防穿越 + 重名自动编号）</summary>
-    public static List<string> ExportToDatapack(IEnumerable<RecipeDefinition> recipes, string datapackRoot, string nameSpace, int packFormat = 15)
+    public static List<string> ExportToDatapack(IEnumerable<RecipeDefinition> recipes, string datapackRoot,
+        string nameSpace, int packFormat = 15)
+        => ExportCore(recipes, datapackRoot, nameSpace, packFormat, out _);
+
+    private static List<string> ExportCore(IEnumerable<RecipeDefinition> recipes, string datapackRoot,
+        string nameSpace, int packFormat, out List<string> skipped)
     {
+        skipped = new List<string>();
         var written = new List<string>();
         // 命名空间作为目录名，净化非法字符
         nameSpace = SanitizeSegment(string.IsNullOrWhiteSpace(nameSpace) ? "mymod" : nameSpace);
@@ -222,6 +249,9 @@ public static class RecipeJsonSerializer
         var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var r in recipes)
         {
+            var text = ToDatapackJson(r);
+            if (text == null) { skipped.Add(string.IsNullOrWhiteSpace(r.Id) ? "(未命名)" : r.Id); continue; }
+
             var raw = r.Id.Contains(':') ? r.Id.Split(':', 2)[1] : r.Id;
             var path = SanitizeRelPath(raw);
             if (path.Length == 0) path = "unnamed";
@@ -232,7 +262,7 @@ public static class RecipeJsonSerializer
             // 防路径穿越：目标必须位于配方目录内
             if (!file.StartsWith(recipeDirFull + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
                 continue;
-            File.WriteAllText(file, ToDatapackJson(r));
+            File.WriteAllText(file, text);
             written.Add(file);
         }
         var meta = Path.Combine(datapackRoot, "pack.mcmeta");

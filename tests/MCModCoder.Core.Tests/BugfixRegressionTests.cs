@@ -3,6 +3,7 @@ using MCModCoder.Core.Models;
 using MCModCoder.Core.Serialization;
 using MCModCoder.Core.Services;
 using MCModCoder.Core.Simulation;
+using MCModCoder.Core.Validation;
 using Xunit;
 
 namespace MCModCoder.Core.Tests;
@@ -717,6 +718,312 @@ public class BugfixRegressionTests
 
         Assert.True(RedstoneGrid.IsDirectional(SimBlock.ObserverWest));
         Assert.False(RedstoneGrid.IsDirectional(SimBlock.Wire));
+    }
+
+    [Fact]
+    public void FromJson_KnownModType_UsesExactSchema()
+    {
+        // 已知模组走精确 schema：字段一一对应，不需要靠"猜结构"
+        const string json = """
+        {
+          "type": "create:pressing",
+          "ingredients": [ { "item": "minecraft:iron_ingot" } ],
+          "results": [ { "item": "create:iron_sheet", "count": 1 } ]
+        }
+        """;
+        var r = RecipeJsonSerializer.FromJson("test:pressing", json);
+
+        Assert.NotNull(r);
+        Assert.Equal(RecipeType.Machine, r!.Type);
+        Assert.Equal("create:pressing", r.SchemaId);
+        Assert.Single(r.MachineInputs);
+        Assert.Equal("minecraft:iron_ingot", r.MachineInputs[0].Item);
+        Assert.Single(r.MachineOutputs);
+        Assert.Equal("create:iron_sheet", r.MachineOutputs[0].Item);
+        Assert.Empty(r.UnsupportedKeys);   // 模板建了模的字段，不该报"不支持"
+    }
+
+    [Fact]
+    public void FromJson_TrulyUnknownType_BecomesCustomInsteadOfThreeByThree()
+    {
+        // 未内置的模组：不猜结构、不强转 3×3，明确存为「自定义」并原样保留
+        const string json = """
+        { "type": "somemod:weird_machine", "whatever": [1, 2], "output": { "item": "somemod:thing" } }
+        """;
+        var r = RecipeJsonSerializer.FromJson("test:weird2", json);
+
+        Assert.NotNull(r);
+        Assert.Equal(RecipeType.Custom, r!.Type);
+        Assert.Equal("somemod:weird_machine", r.CustomType);
+        Assert.Contains("whatever", r.ExtraJson);
+    }
+
+    [Fact]
+    public void FromJson_ThaumcraftInfusion_ParsesCoreInputAndAspects()
+    {
+        const string json = """
+        {
+          "type": "thaumcraft:infusion",
+          "research": "BASE",
+          "input": { "item": "minecraft:iron_ingot" },
+          "ingredients": [ { "item": "minecraft:gold_ingot", "count": 4 }, { "tag": "minecraft:planks" } ],
+          "aspects": { "ignis": 8, "terra": 4 },
+          "result": { "item": "thaumcraft:thaumium_ingot", "count": 1 }
+        }
+        """;
+        var r = RecipeJsonSerializer.FromJson("test:infusion", json);
+
+        Assert.NotNull(r);
+        Assert.Equal(RecipeType.Ritual, r!.Type);
+        Assert.Equal("thaumcraft:infusion", r.SchemaId);
+        Assert.Equal("BASE", r.Research);
+        Assert.Equal(8, r.Aspects["ignis"]);
+        Assert.Equal(4, r.Aspects["terra"]);
+        // 核心物品在首位，其余为注魔材料——统一放在 MachineInputs，编辑器只需一个输入区
+        Assert.Equal(3, r.MachineInputs.Count);
+        Assert.Equal("minecraft:iron_ingot", r.MachineInputs[0].Item);
+        Assert.Equal(4, r.MachineInputs[1].Count);
+        Assert.Equal("#minecraft:planks", r.MachineInputs[2].Tag);
+        Assert.Equal("thaumcraft:thaumium_ingot", r.Result.Item);
+    }
+
+    [Fact]
+    public void MachineRecipe_RoundTripsThroughCreateCrushingSchema()
+    {
+        var r = new RecipeDefinition
+        {
+            Id = "test:crushing",
+            Type = RecipeType.Machine,
+            SchemaId = "create:crushing",
+            ProcessTime = 120,
+            MachineInputs =
+            {
+                new RecipeStack { Item = "minecraft:iron_ore", Count = 2 }
+            },
+            MachineOutputs =
+            {
+                new ResultSpec { Item = "create:crushed_iron", Count = 1 },
+                new ResultSpec { Item = "create:iron_dust", Count = 1, Chance = 0.25 }
+            }
+        };
+
+        var json = RecipeJsonSerializer.ToDatapackJson(r);
+        Assert.NotNull(json);
+        Assert.Contains("create:crushing", json);
+        Assert.Contains("processingTime", json);   // 该模板才需要时间字段
+
+        var back = RecipeJsonSerializer.FromJson(r.Id, json!);
+        Assert.NotNull(back);
+        Assert.Equal("create:crushing", back!.SchemaId);
+        Assert.Equal(120, back.ProcessTime);
+        Assert.Single(back.MachineInputs);
+        Assert.Equal(2, back.MachineInputs[0].Count);
+        Assert.Equal(2, back.MachineOutputs.Count);
+        Assert.Equal(0.25, back.MachineOutputs[1].Chance, 3);
+    }
+
+    [Fact]
+    public void MekanismRecipe_WritesNestedInputOutputShape()
+    {
+        var r = new RecipeDefinition
+        {
+            Id = "test:enriching",
+            Type = RecipeType.Machine,
+            SchemaId = "mekanism:enriching",
+            MachineInputs = { new RecipeStack { Item = "minecraft:iron_ore", Count = 1 } },
+            MachineOutputs = { new ResultSpec { Item = "mekanism:enriched_iron", Count = 2 } }
+        };
+
+        var json = RecipeJsonSerializer.ToDatapackJson(r);
+        Assert.NotNull(json);
+        // Mekanism 用的是 input.ingredient / output 的嵌套结构，不是 Create 的平铺数组
+        Assert.Contains("\"input\"", json);
+        Assert.Contains("\"ingredient\"", json);
+        Assert.Contains("\"output\"", json);
+        Assert.DoesNotContain("\"ingredients\"", json);
+
+        var back = RecipeJsonSerializer.FromJson(r.Id, json!);
+        Assert.NotNull(back);
+        Assert.Single(back!.MachineInputs);
+        Assert.Equal("minecraft:iron_ore", back.MachineInputs[0].Item);
+        Assert.Equal(2, back.MachineOutputs[0].Count);
+    }
+
+    [Fact]
+    public void BotaniaRitual_UsesManaAndFlattensCounts()
+    {
+        var r = new RecipeDefinition
+        {
+            Id = "test:runic",
+            Type = RecipeType.Ritual,
+            SchemaId = "botania:runic_altar",
+            Mana = 5200,
+            MachineInputs = { new RecipeStack { Item = "botania:mana_petal", Count = 3 } },
+            MachineOutputs = { new ResultSpec { Item = "botania:rune_water" } }
+        };
+
+        var json = RecipeJsonSerializer.ToDatapackJson(r);
+        Assert.NotNull(json);
+        Assert.Contains("mana", json);
+        Assert.Contains("output", json);
+
+        var back = RecipeJsonSerializer.FromJson(r.Id, json!);
+        Assert.NotNull(back);
+        Assert.Equal("botania:runic_altar", back!.SchemaId);
+        Assert.Equal(5200, back.Mana);
+        // 符文祭坛的 ingredients 没有 count 字段，数量 3 必须展开成 3 条
+        Assert.Equal(3, back.MachineInputs.Count);
+        Assert.Equal("botania:rune_water", back.Result.Item);
+    }
+
+    [Fact]
+    public void CustomRecipe_PreservesUnknownFieldsVerbatim()
+    {
+        // 完全无法归类的模组配方必须原样保留，连未知键都不能丢
+        const string json = """
+        {
+          "type": "yourmod:weird_machine",
+          "customField": { "nested": [1, 2, 3] },
+          "output": [ { "item": "yourmod:thing", "count": 2 } ]
+        }
+        """;
+        var r = RecipeJsonSerializer.FromJson("test:weird", json);
+        Assert.NotNull(r);
+        Assert.Equal(RecipeType.Custom, r!.Type);
+
+        var exported = RecipeJsonSerializer.ToDatapackJson(r);
+        Assert.NotNull(exported);
+        Assert.Contains("weird_machine", exported);
+        Assert.Contains("customField", exported);
+        Assert.Contains("nested", exported);
+    }
+
+    [Fact]
+    public void Export_RefusesModdedRecipeWithoutSchema()
+    {
+        // 没有命中 schema 的机器配方必须拒绝导出，而不是写一份模组不认的"假配方"
+        var r = new RecipeDefinition
+        {
+            Id = "test:no_schema",
+            Type = RecipeType.Machine,
+            MachineInputs = { new RecipeStack { Item = "minecraft:iron_ingot" } },
+            MachineOutputs = { new ResultSpec { Item = "create:iron_sheet" } }
+        };
+        Assert.Null(RecipeJsonSerializer.ToDatapackJson(r));
+
+        var root = TestSupport.CreateTempDir();
+        try
+        {
+            var files = RecipeJsonSerializer.ExportToDatapack(new[] { r }, root, "mymod", 15, out var skipped);
+            Assert.Contains("test:no_schema", skipped);
+            Assert.False(File.Exists(Path.Combine(root, "data", "mymod", "recipes", "no_schema.json")));
+            Assert.True(File.Exists(Path.Combine(root, "pack.mcmeta")));   // 数据包本身仍然生成
+        }
+        finally { TestSupport.DeleteTempDir(root); }
+    }
+
+    [Fact]
+    public void Validator_FlagsMachineWithoutSchema()
+    {
+        var r = new RecipeDefinition
+        {
+            Id = "test:m",
+            Type = RecipeType.Machine,
+            MachineInputs = { new RecipeStack { Item = "minecraft:iron_ingot", Count = 1 } },
+            MachineOutputs = { new ResultSpec { Item = "create:iron_sheet" } }
+        };
+        var issues = RecipeValidator.Validate(r);
+        Assert.Contains(issues, i => i.Severity == IssueSeverity.Error && i.Message.Contains("未选择模组配方模板"));
+    }
+
+    [Fact]
+    public void Validator_FlagsMachineWithNoOutputs()
+    {
+        var r = new RecipeDefinition
+        {
+            Id = "test:m",
+            Type = RecipeType.Machine,
+            SchemaId = "create:pressing",
+            MachineInputs = { new RecipeStack { Item = "minecraft:iron_ingot", Count = 1 } }
+        };
+        var issues = RecipeValidator.Validate(r);
+        Assert.Contains(issues, i => i.Severity == IssueSeverity.Error && i.Message.Contains("没有任何产物"));
+    }
+
+    [Fact]
+    public void Validator_EnforcesSchemaInputCount()
+    {
+        // create:deploying 必须恰好 2 项输入
+        var r = new RecipeDefinition
+        {
+            Id = "test:deploy",
+            Type = RecipeType.Machine,
+            SchemaId = "create:deploying",
+            MachineInputs = { new RecipeStack { Item = "minecraft:iron_ingot" } },
+            MachineOutputs = { new ResultSpec { Item = "create:iron_sheet" } }
+        };
+        var issues = RecipeValidator.Validate(r);
+        Assert.Contains(issues, i => i.Message.Contains("恰好 2 项输入"));
+    }
+
+    [Fact]
+    public void Validator_AcceptsWellFormedMachineRecipe()
+    {
+        var r = new RecipeDefinition
+        {
+            Id = "test:m",
+            Type = RecipeType.Machine,
+            SchemaId = "create:pressing",
+            ProcessTime = 100,
+            MachineInputs = { new RecipeStack { Item = "minecraft:iron_ingot", Count = 1 } },
+            MachineOutputs = { new ResultSpec { Item = "create:iron_sheet", Count = 1 } }
+        };
+        var issues = RecipeValidator.Validate(r);
+        Assert.DoesNotContain(issues, i => i.Severity == IssueSeverity.Error);
+    }
+
+    [Fact]
+    public void Validator_WarnsAboutUnmodelledKeys()
+    {
+        // 模板没建模的字段要明确警告，而不是悄悄塞进 ExtraJson 再合并回去
+        var r = new RecipeDefinition
+        {
+            Id = "test:w",
+            Type = RecipeType.Machine,
+            SchemaId = "create:pressing",
+            MachineInputs = { new RecipeStack { Item = "minecraft:iron_ingot" } },
+            MachineOutputs = { new ResultSpec { Item = "create:iron_sheet" } },
+            UnsupportedKeys = { "weirdField" }
+        };
+        var issues = RecipeValidator.Validate(r);
+        Assert.Contains(issues, i => i.Severity == IssueSeverity.Warning && i.Message.Contains("weirdField"));
+    }
+
+    [Fact]
+    public void Validator_FlagsCustomRecipeWithBrokenExtraJson()
+    {
+        var r = new RecipeDefinition
+        {
+            Id = "test:c",
+            Type = RecipeType.Custom,
+            CustomType = "test:custom",
+            ExtraJson = "{ not json "
+        };
+        var issues = RecipeValidator.Validate(r);
+        Assert.Contains(issues, i => i.Severity == IssueSeverity.Error && i.Message.Contains("配方 JSON"));
+    }
+
+    [Fact]
+    public void RecipeStack_ParsesXPrefixCount()
+    {
+        var s = RecipeStack.Parse("minecraft:coal x16");
+        Assert.Equal("minecraft:coal", s.Item);
+        Assert.Equal(16, s.Count);
+
+        // 不能把 ID 里的 x 当作数量分隔符
+        var box = RecipeStack.Parse("minecraft:box");
+        Assert.Equal("minecraft:box", box.Item);
+        Assert.Equal(1, box.Count);
     }
 
     private sealed class OneShot : IEnumerable<LogEntry>

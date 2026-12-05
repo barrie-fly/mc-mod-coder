@@ -198,7 +198,7 @@ public partial class TestView : UserControl
         var back = RecipeJsonSerializer.FromJson("test:pickaxe", json);
         Check("有序合成 JSON 往返保持图案", back?.Pattern.SequenceEqual(shaped.Pattern) == true);
         Check("有序合成 JSON 往返保持产物", back?.Result.Item == "minecraft:iron_pickaxe");
-        Check("数据包类型字段正确", json.Contains("minecraft:crafting_shaped"));
+        Check("数据包类型字段正确", json?.Contains("minecraft:crafting_shaped") == true);
 
         // 2. 熔炼
         var smelt = new Core.Models.RecipeDefinition
@@ -209,6 +209,26 @@ public partial class TestView : UserControl
         };
         var back2 = RecipeJsonSerializer.FromJson("test:iron", RecipeJsonSerializer.ToDatapackJson(smelt));
         Check("熔炼配方往返保持输入/时间", back2?.Ingredient.Item == "minecraft:iron_ore" && back2.CookingTime == 200);
+
+        // 2.5 模组配方：必须命中 schema 才允许导出（不再用通用结构兜底）
+        var modded = new Core.Models.RecipeDefinition
+        {
+            Id = "test:pressing", Type = Core.Models.RecipeType.Machine,
+            SchemaId = "create:pressing",
+            MachineInputs = { new Core.Models.RecipeStack { Item = "minecraft:iron_ingot" } },
+            MachineOutputs = { new Core.Models.ResultSpec { Item = "create:iron_sheet" } }
+        };
+        var moddedJson = RecipeJsonSerializer.ToDatapackJson(modded);
+        Check("模组配方按 schema 导出 type", moddedJson?.Contains("create:pressing") == true);
+        Check("模组配方导出 ingredients/results", moddedJson?.Contains("ingredients") == true && moddedJson?.Contains("results") == true);
+
+        var noSchema = new Core.Models.RecipeDefinition
+        {
+            Id = "test:no_schema", Type = Core.Models.RecipeType.Machine,
+            MachineInputs = { new Core.Models.RecipeStack { Item = "minecraft:iron_ingot" } },
+            MachineOutputs = { new Core.Models.ResultSpec { Item = "create:iron_sheet" } }
+        };
+        Check("未选模板的模组配方拒绝导出", RecipeJsonSerializer.ToDatapackJson(noSchema) == null);
 
         // 3. 验证器
         var bad = new Core.Models.RecipeDefinition { Id = "", Type = Core.Models.RecipeType.CraftingShaped };
