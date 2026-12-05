@@ -52,17 +52,19 @@ public class AnimationConfig
 
     public double Sample(double t)
     {
-        if (Keys.Count == 0) return 1;
-        if (t <= Keys[0].Time) return Keys[0].Value;
-        for (int i = 1; i < Keys.Count; i++)
+        // Keys 可能来自外部 JSON（可被写成 null），此处必须容错，否则渲染循环会每帧抛 NRE
+        var keys = Keys;
+        if (keys == null || keys.Count == 0) return 1;
+        if (t <= keys[0].Time) return keys[0].Value;
+        for (int i = 1; i < keys.Count; i++)
         {
-            if (t <= Keys[i].Time)
+            if (t <= keys[i].Time)
             {
-                var a = Keys[i - 1]; var b = Keys[i];
+                var a = keys[i - 1]; var b = keys[i];
                 double f = (t - a.Time) / Math.Max(1e-6, b.Time - a.Time);
                 return a.Value + (b.Value - a.Value) * f;
             }
         }
-        return Keys[^1].Value;
+        return keys[^1].Value;
     }
 }

@@ -212,7 +212,10 @@ public static class MapSerializer
             var m = System.Text.Json.JsonSerializer.Deserialize<TerrainMap>(File.ReadAllText(file),
                 new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
             if (m == null) return null;
-            // 数据长度与尺寸不符（手工编辑 / 损坏文件）时重建数组，避免后续访问越界崩溃
+            // 尺寸/海平面钳制（手工编辑或损坏文件可能给 0 / 负数，后续 512/Size 会除零）
+            m.Size = Math.Clamp(m.Size, 16, 1024);
+            m.SeaLevel = Math.Clamp(m.SeaLevel, 0, 255);
+            // 数据长度与尺寸不符时重建数组，避免后续访问越界崩溃
             if (m.Height == null || m.Biome == null || m.Height.Length != m.Size * m.Size || m.Biome.Length != m.Size * m.Size)
                 m.InitArrays();
             return m;
@@ -228,7 +231,7 @@ public static class MapSerializer
             throw new InvalidOperationException("高度数据不完整，无法导出高度图。");
         var bmp = new WriteableBitmap(n, n, 96, 96, PixelFormats.Gray8, null);
         var px = new byte[n * n];
-        for (int i = 0; i < px.Length; i++) px[i] = (byte)m.Height[i];
+        for (int i = 0; i < px.Length; i++) px[i] = (byte)Math.Clamp(m.Height[i], 0, 255);
         bmp.WritePixels(new Int32Rect(0, 0, n, n), px, n, 0);
         var enc = new PngBitmapEncoder();
         enc.Frames.Add(BitmapFrame.Create(bmp));

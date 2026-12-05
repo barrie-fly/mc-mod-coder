@@ -78,7 +78,9 @@ public class TerrainMap
     public void Generate(int baseHeight = 64, int amplitude = 20, int biomeMode = 0)
     {
         InitArrays();
-        var rng = new Random(Seed.GetHashCode());
+        // string.GetHashCode() 在 .NET Core 中按进程随机化，会导致同一种子每次生成不同地形；
+        // 这里使用稳定的 FNV-1a 哈希，保证"种子 → 地形"可复现。
+        var rng = new Random(StableSeed(Seed));
         // 生成 4 层梯度噪声
         var offsets = new (double fx, double fy)[4];
         for (int i = 0; i < 4; i++) offsets[i] = (rng.NextDouble() * 1024, rng.NextDouble() * 1024);
@@ -87,7 +89,8 @@ public class TerrainMap
         {
             for (int y = 0; y < Size; y++)
                 for (int x = 0; x < Size; x++)
-                    SetB(x, y, (int)(x / (double)Size * 13 + rng.NextDouble() * 0.6) % 13);
+                    // 13 是旧硬编码，Biomes.All 实际有 14 项，最后一项永远取不到
+                    SetB(x, y, (int)(x / (double)Size * Biomes.All.Length + rng.NextDouble() * 0.6) % Biomes.All.Length);
         }
 
         for (int y = 0; y < Size; y++)
@@ -108,6 +111,21 @@ public class TerrainMap
                         : height > 92 ? 10 : height > 84 ? 5 : (x + y) % 17 == 0 ? 1 : 0);
                 }
             }
+        }
+    }
+
+    /// <summary>稳定字符串哈希（FNV-1a），跨进程一致</summary>
+    private static int StableSeed(string? text)
+    {
+        unchecked
+        {
+            uint h = 2166136261u;
+            foreach (var c in text ?? "minecraft")
+            {
+                h ^= c;
+                h *= 16777619u;
+            }
+            return (int)h;
         }
     }
 

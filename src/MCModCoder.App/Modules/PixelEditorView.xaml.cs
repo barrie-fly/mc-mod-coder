@@ -457,6 +457,9 @@ public partial class PixelEditorView : UserControl
         _w = nw; _h = nw;
         _layers.Clear();
         foreach (var l in newLayers) _layers.Add(l);
+        // 分辨率改变后旧撤销/重做记录的像素缓冲区尺寸与画布不符，
+        // 继续撤销会以旧数组写入新尺寸（WritePixels 抛参数异常），必须一并清空。
+        _undo.Clear(); _redo.Clear();
         LayerList.SelectedIndex = Math.Min(LayerList.SelectedIndex, _layers.Count - 1);
         RebuildComposite();
         SizeText.Text = $"{_w} × {_h}";
@@ -492,6 +495,8 @@ public partial class PixelEditorView : UserControl
         if (_layers.Count <= 1) { MessageBox.Show("至少保留一个图层。"); return; }
         int idx = ActiveIndex;
         _layers.RemoveAt(idx);
+        // 图层索引变化后，旧的撤销/重做记录会指向错误甚至不存在的图层
+        _undo.Clear(); _redo.Clear();
         LayerList.SelectedIndex = Math.Max(0, idx - 1);
         RebuildComposite();
     }
@@ -513,6 +518,7 @@ public partial class PixelEditorView : UserControl
         int i = ActiveIndex;
         if (i <= 0) return;
         _layers.Move(i, i - 1);
+        _undo.Clear(); _redo.Clear();
         LayerList.SelectedIndex = i - 1;
         RebuildComposite();
     }
@@ -522,6 +528,7 @@ public partial class PixelEditorView : UserControl
         int i = ActiveIndex;
         if (i < 0 || i >= _layers.Count - 1) return;
         _layers.Move(i, i + 1);
+        _undo.Clear(); _redo.Clear();
         LayerList.SelectedIndex = i + 1;
         RebuildComposite();
     }
@@ -548,6 +555,7 @@ public partial class PixelEditorView : UserControl
         }
         bottom.Bitmap.WritePixels(new Int32Rect(0, 0, _w, _h), bpx, _w * 4, 0);
         _layers.RemoveAt(i);
+        _undo.Clear(); _redo.Clear();
         LayerList.SelectedIndex = i - 1;
         RebuildComposite();
     }
@@ -714,6 +722,13 @@ public partial class PixelEditorView : UserControl
         try
         {
             var name = dlg.Value.Trim();
+            // 名称会直接成为纹理相对路径，含分隔符/盘符/非法字符时会被导出器跳过，造成"提示成功但没生成"
+            if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || name.Contains(".."))
+            {
+                MessageBox.Show("纹理名称不能包含 \\ / : * ? \" < > | 或 .. 等字符。", "名称无效",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
             var ver = Core.Models.McVersions.Find(p.McVersion);
             var outRoot = Path.Combine(p.ProjectDir, "resourcepack");
             var ms = new MemoryStream();

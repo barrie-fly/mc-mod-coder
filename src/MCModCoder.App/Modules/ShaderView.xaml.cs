@@ -184,7 +184,9 @@ public partial class ShaderView : UserControl
             if (safe.Length == 0) safe = "MyShader";
             Directory.CreateDirectory(dir);
             var file = Path.Combine(dir, safe + ".mcshader.json");
-            SafeFile.WriteAllText(file, System.Text.Json.JsonSerializer.Serialize(Collect(),
+            var cfg = Collect();
+            cfg.Name = safe;   // 此前 Collect 未写入名称，保存后的配置名恒为默认值
+            SafeFile.WriteAllText(file, System.Text.Json.JsonSerializer.Serialize(cfg,
                 new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
             AppContext.SetStatus($"光影配置已保存：{file}");
         }

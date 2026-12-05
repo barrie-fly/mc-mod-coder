@@ -332,8 +332,16 @@ public partial class RecipeEditorView : UserControl
                     var cur = isShaped ? _shapedSlots.GetValueOrDefault((rr, cc)) : _shapelessSlots[rr * cols + cc];
                     if (!string.IsNullOrEmpty(cur))
                         AssignSlot(rr, cc, isShaped, null, slot, r);
-                    else if (Clipboard.ContainsText())
-                        AssignSlot(rr, cc, isShaped, Clipboard.GetText(), slot, r);
+                    else
+                    {
+                        // 剪贴板可能被其它进程占用，ContainsText/GetText 会抛 COMException
+                        try
+                        {
+                            if (Clipboard.ContainsText())
+                                AssignSlot(rr, cc, isShaped, Clipboard.GetText(), slot, r);
+                        }
+                        catch { /* 剪贴板忙时忽略点击放置 */ }
+                    }
                 };
                 Grid.SetRow(slot, row);
                 Grid.SetColumn(slot, col);
@@ -417,7 +425,7 @@ public partial class RecipeEditorView : UserControl
             "Base" => r.Base?.Display ?? "",
             "Addition" => r.Addition?.Display ?? "",
             "BrewingBase" => r.BrewingBase?.Display ?? "",
-            _ => r.Ingredient.Display
+            _ => r.Ingredient?.Display ?? ""
         } };
         box.TextChanged += (_, _) =>
         {
@@ -562,13 +570,18 @@ public partial class RecipeEditorView : UserControl
         if (p == null) { MessageBox.Show("请先打开项目。"); return; }
         var dir = AppContext.DirRecipes(p);
         var invalidChars = Path.GetInvalidFileNameChars();
+        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         int saved = 0, failed = 0;
         foreach (var it in _all)
         {
             var raw = it.Recipe.Id.Contains(':') ? it.Recipe.Id.Split(':', 2)[1] : it.Recipe.Id;
             // 文件名净化：替换非法字符，避免保存时抛异常
             var path = new string(raw.Select(c => invalidChars.Contains(c) ? '_' : c).ToArray()).Trim();
-            if (string.IsNullOrWhiteSpace(path)) continue;
+            if (string.IsNullOrWhiteSpace(path)) { failed++; continue; }
+            // 同一次保存中重名配方自动编号，避免后者静默覆盖前者
+            var basePath = path;
+            int n = 2;
+            while (!used.Add(path)) path = $"{basePath}_{n++}";
             try
             {
                 var wrapper = new JsonObject
@@ -583,7 +596,7 @@ public partial class RecipeEditorView : UserControl
         }
         var summary = $"已保存 {saved} / {_all.Count} 个配方到 {dir}" + (failed > 0 ? $"（{failed} 个失败）" : "");
         AppContext.SetStatus(summary);
-        MessageBox.Show(failed > 0 ? summary : $"已保存 {_all.Count} 个配方到项目配方库。",
+        MessageBox.Show(failed > 0 ? summary : $"已保存 {saved} 个配方到项目配方库。",
             failed > 0 ? "保存完成（部分失败）" : "保存完成", MessageBoxButton.OK,
             failed > 0 ? MessageBoxImage.Warning : MessageBoxImage.Information);
     }

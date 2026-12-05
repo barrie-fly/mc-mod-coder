@@ -26,7 +26,15 @@ public static class StructureSerializer
     {
         try
         {
-            return JsonSerializer.Deserialize<StructureData>(File.ReadAllText(file), Opts);
+            var s = JsonSerializer.Deserialize<StructureData>(File.ReadAllText(file), Opts);
+            if (s == null) return null;
+            // 手工编辑 / 旧存档可能把集合写成 null，或尺寸与坐标不匹配，统一归一化避免使用方崩溃
+            s.Palette ??= new List<string> { "minecraft:air", "minecraft:stone" };
+            s.Blocks ??= new Dictionary<string, int>();
+            s.SizeX = Math.Clamp(s.SizeX, 1, 512);
+            s.SizeY = Math.Clamp(s.SizeY, 1, 512);
+            s.SizeZ = Math.Clamp(s.SizeZ, 1, 512);
+            return s;
         }
         catch
         {

@@ -5,46 +5,96 @@ namespace MCModCoder.Core.Services;
 /// <summary>项目脚手架生成器：按 MC 版本与加载器生成完整可构建工程</summary>
 public static class TemplateGenerator
 {
+    /// <summary>模板渲染用的项目副本：文本字段去引号/换行，包名逐段净化</summary>
+    private static McProject CloneForGeneration(McProject src) => new()
+    {
+        Name = CleanText(src.Name),
+        ModId = src.ModId,
+        McVersion = src.McVersion,
+        ModLoader = src.ModLoader,
+        Package = CleanPackage(src.Package, src.ModId),
+        Author = CleanText(src.Author),
+        Description = CleanText(src.Description),
+        ProjectDir = src.ProjectDir,
+        Build = src.Build,
+        Dependencies = src.Dependencies,
+        CreatedAt = src.CreatedAt,
+        ModifiedAt = src.ModifiedAt,
+    };
+
+    /// <summary>单行文本净化：消除会破坏 TOML/JSON/Java 的引号、反斜杠与换行</summary>
+    private static string CleanText(string? s) => (s ?? "")
+        .Replace("\\", "/")
+        .Replace("\"", "'")
+        .Replace("'", "’")          // 规避 TOML ''' 多行字符串提前结束
+        .Replace("\r", " ")
+        .Replace("\n", " ")
+        .Trim();
+
+    /// <summary>Java 包名净化：逐段仅保留小写字母数字下划线，非法段丢弃</summary>
+    private static string CleanPackage(string? pkg, string? modId)
+    {
+        var segs = (pkg ?? "").Split('.')
+            .Select(s =>
+            {
+                var t = new string(s.ToLowerInvariant().Where(c => char.IsAsciiLetterOrDigit(c) || c == '_').ToArray()).Trim('_');
+                if (t.Length > 0 && char.IsDigit(t[0])) t = "_" + t;
+                return t.Length > 32 ? t[..32] : t;
+            })
+            .Where(s => s.Length > 0)
+            .ToList();
+        if (segs.Count > 0) return string.Join(".", segs);
+        var modid = SanitizeModId(modId ?? "");
+        return modid.Length == 0 ? "com.example.mymod" : "com.example." + modid;
+    }
+
     /// <summary>Fabric Loader 兜底版本（版本矩阵未指定时使用）</summary>
     private const string DefaultFabricLoader = "0.16.10";
 
     public static List<string> Generate(McProject p)
     {
+        // 项目名参与 <名称>.mcmproj.json 文件名，含非法字符时会在写项目文件阶段抛异常
+        if ((p.Name ?? "").IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            throw new InvalidDataException("项目名称包含文件名非法字符（\\ / : * ? \" < > |），请先修改项目名称。");
+
+        // 仅用于模板渲染的规范化副本：名称/描述中的引号、换行、反斜杠会破坏生成的
+        // TOML/JSON/Java 文件；此时不能让这些字符进入模板，但也不应改写用户项目本身。
+        var tp = CloneForGeneration(p);
         var written = new List<string>();
-        var root = p.ProjectDir;
+        var root = tp.ProjectDir;
         Directory.CreateDirectory(root);
         var javaRoot = Path.Combine(root, "src", "main", "java");
-        var pkgDir = Path.Combine(javaRoot, p.JavaPackagePath);
+        var pkgDir = Path.Combine(javaRoot, tp.JavaPackagePath);
         Directory.CreateDirectory(pkgDir);
         var resourcesDir = Path.Combine(root, "src", "main", "resources");
         Directory.CreateDirectory(resourcesDir);   // 修复：Rift 模板不写资源文件时 pack.mcmeta 会因目录缺失而崩溃
 
-        var ver = McVersions.Find(p.McVersion) ?? McVersions.Supported[^1];
-        string mainClass = p.MainClass;
-        string modid = SanitizeModId(p.ModId);
+        var ver = McVersions.Find(tp.McVersion) ?? McVersions.Supported[^1];
+        string mainClass = tp.MainClass;
+        string modid = SanitizeModId(tp.ModId);
 
-        switch (p.ModLoader)
+        switch (tp.ModLoader)
         {
             case "Fabric":
-                GenerateFabric(p, root, pkgDir, mainClass, modid, ver, written);
+                GenerateFabric(tp, root, pkgDir, mainClass, modid, ver, written);
                 break;
-            case "Forge" when p.McVersion == "1.12.2":
-                GenerateForge112(p, root, pkgDir, mainClass, modid, written);
+            case "Forge" when tp.McVersion == "1.12.2":
+                GenerateForge112(tp, root, pkgDir, mainClass, modid, written);
                 break;
             case "Forge":
-                GenerateForgeModern(p, root, pkgDir, mainClass, modid, ver, written);
+                GenerateForgeModern(tp, root, pkgDir, mainClass, modid, ver, written);
                 break;
             case "NeoForge":
-                GenerateNeoForge(p, root, pkgDir, mainClass, modid, ver, written);
+                GenerateNeoForge(tp, root, pkgDir, mainClass, modid, ver, written);
                 break;
             default: // Rift (1.12.2 轻量加载器)
-                GenerateFabricLike(p, root, pkgDir, mainClass, modid, written);
+                GenerateFabricLike(tp, root, pkgDir, mainClass, modid, written);
                 break;
         }
 
         // pack.mcmeta（资源包）
         File.WriteAllText(Path.Combine(resourcesDir, "pack.mcmeta"),
-            $$"""{ "pack": { "pack_format": {{ver.PackFormat}}, "description": "{{p.Name}} 资源" } }""");
+            $$"""{ "pack": { "pack_format": {{ver.PackFormat}}, "description": "{{tp.Name}} 资源" } }""");
         written.Add("src/main/resources/pack.mcmeta");
 
         // 工作台元数据
@@ -80,11 +130,12 @@ public static class TemplateGenerator
         return r.Length > 64 ? r[..64] : r;
     }
 
-    /// <summary>版本主版本号（1.20.1 → 20，26.3 → 26）</summary>
-    private static string MajorVersion(McVersionInfo ver)
+    /// <summary>NeoForge 依赖版本范围：由 NeoForge 构建号推导（21.1.77 → 21.1，20.4.237 → 20.4）</summary>
+    private static string NeoForgeRange(string neoVer)
     {
-        var idx = ver.Version.IndexOf('.');
-        return idx > 0 ? ver.Version[..idx] : ver.Version;
+        var parts = neoVer.Split('.');
+        if (parts.Length >= 2) return $"{parts[0]}.{parts[1]}";
+        return parts[0];
     }
 
     // ---------- Forge 1.13+ ----------
@@ -210,7 +261,7 @@ description = '''
     private static void GenerateNeoForge(McProject p, string root, string pkgDir, string mainClass, string modid, McVersionInfo ver, List<string> written)
     {
         string neoVer = string.IsNullOrEmpty(ver.NeoForgeVersion) ? "21.1.77" : ver.NeoForgeVersion;
-        string neoMajor = MajorVersion(ver);           // neoforge 依赖 versionRange，如 [21,)
+        string neoRange = NeoForgeRange(neoVer);       // neoforge 依赖 versionRange，如 [21.1,)
         // 1.20.5 起 NeoForge 改用 META-INF/neoforge.mods.toml
         bool newToml = ver.IsCalendarVersion || ver.Version is "1.20.5" or "1.20.6" || ver.Version.StartsWith("1.21");
         string modsTomlRel = newToml ? "src/main/resources/META-INF/neoforge.mods.toml" : "src/main/resources/META-INF/mods.toml";
@@ -305,7 +356,7 @@ description = '''
 [[dependencies.{{modid}}]]
     modId = "neoforge"
     type = "required"
-    versionRange = "[{{neoMajor}},)"
+    versionRange = "[{{neoRange}},)"
     ordering = "NONE"
     side = "BOTH"
 

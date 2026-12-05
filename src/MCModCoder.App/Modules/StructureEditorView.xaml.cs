@@ -400,7 +400,12 @@ public partial class StructureEditorView : UserControl
         var id = CustomBlockBox.Text.Trim();
         if (string.IsNullOrWhiteSpace(id)) return;
         if (!id.Contains(':')) id = "minecraft:" + id;
-        if (_struct.Palette.Contains(id)) { PaletteCombo.SelectedItem = _struct.Palette.IndexOf(id) - 1; return; }
+        if (_struct.Palette.Contains(id))
+        {
+            // 调色板下拉从索引 1（跳过 air）开始展示，选中项应对应 combo 的 index-1
+            PaletteCombo.SelectedIndex = Math.Max(0, _struct.Palette.IndexOf(id) - 1);
+            return;
+        }
         _struct.Palette.Add(id);
         RefreshPalette();
         PaletteCombo.SelectedIndex = Math.Max(0, Math.Min(PaletteCombo.Items.Count - 1, _struct.Palette.Count - 2));
@@ -423,12 +428,26 @@ public partial class StructureEditorView : UserControl
     private void PasteStruct_Click(object sender, RoutedEventArgs e)
     {
         if (_clipboard == null) { MessageBox.Show("剪贴板中没有结构。"); return; }
-        _struct.Blocks = new Dictionary<string, int>(_clipboard.Blocks);
+        // 剪贴板与当前结构的调色板可能不同（先复制、再加载另一结构后粘贴）：
+        // 先把剪贴板的调色板索引映射到当前调色板，避免粘贴后方块颜色/材质错位。
+        var map = new int[_clipboard.Palette.Count];
+        for (int i = 0; i < _clipboard.Palette.Count; i++)
+        {
+            var id = _clipboard.Palette[i];
+            int idx = _struct.Palette.IndexOf(id);
+            if (idx < 0) { _struct.Palette.Add(id); idx = _struct.Palette.Count - 1; }
+            map[i] = idx;
+        }
+        var merged = new Dictionary<string, int>();
+        foreach (var (k, v) in _clipboard.Blocks)
+        {
+            if (v <= 0) continue;
+            merged[k] = v < map.Length ? map[v] : v;
+        }
+        _struct.Blocks = merged;
         _struct.SizeX = Math.Max(_struct.SizeX, _clipboard.SizeX);
         _struct.SizeY = Math.Max(_struct.SizeY, _clipboard.SizeY);
         _struct.SizeZ = Math.Max(_struct.SizeZ, _clipboard.SizeZ);
-        foreach (var id in _clipboard.Palette.Where(id => !_struct.Palette.Contains(id)))
-            _struct.Palette.Add(id);
         RebuildBlocks(); UpdateInfo();
         AppContext.SetStatus("结构已粘贴（合并）。");
     }

@@ -171,6 +171,7 @@ public static class CodeAssist
     {
         var result = new List<CompletionItem>();
         var seen = new HashSet<string>();
+        codeBeforeCursor ??= "";
         var tail = codeBeforeCursor.Length > 400 ? codeBeforeCursor[^400..] : codeBeforeCursor;
 
         foreach (var (pattern, items) in Rules)
@@ -207,7 +208,7 @@ public static class CodeAssist
         int indent = 0;
         bool inString = false, inComment = false, inLineComment = false;
         char prev = '\0';
-        foreach (var raw in code.Replace("\r\n", "\n").Split('\n'))
+        foreach (var raw in (code ?? "").Replace("\r\n", "\n").Split('\n'))
         {
             string line = raw.Trim();
             if (line.Length == 0) { sb.Append('\n'); continue; }

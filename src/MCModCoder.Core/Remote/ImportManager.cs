@@ -181,7 +181,16 @@ public static class ImportManager
     /// <summary>从 dir 恢复历史（downloads.json + imports.json，容错损坏文件）</summary>
     public static void LoadHistory(string dir)
     {
-        lock (Lock) { _tasks.Clear(); _packs.Clear(); }
+        // 切换项目时先中断旧项目的在途下载，避免其继续写入上一个项目目录
+        List<DownloadTask> active;
+        lock (Lock)
+        {
+            active = _tasks.Where(t => t.State is DownloadState.Queued or DownloadState.Downloading or DownloadState.Verifying).ToList();
+            _tasks.Clear();
+            _packs.Clear();
+        }
+        foreach (var t in active)
+            try { t.Cts.Cancel(); } catch { }
 
         try
         {
@@ -282,9 +291,11 @@ public static class ImportManager
     /// <summary>执行单个下载任务</summary>
     private static async Task ProcessTaskAsync(DownloadTask t, CancellationToken queueCt)
     {
+        // 记录本次尝试的 CTS：Retry 会替换 t.Cts，旧下载的回调/异常不能覆盖新一轮的状态
+        var myCts = t.Cts;
         try
         {
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(queueCt, t.Cts.Token);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(queueCt, myCts.Token);
             var lastReported = 0.0;
             var progress = new Progress<double>(p =>
             {
@@ -294,6 +305,7 @@ public static class ImportManager
                 lastReported = value;
                 lock (Lock)
                 {
+                    if (!ReferenceEquals(t.Cts, myCts)) return;   // 已被重试/移除，忽略旧进度
                     t.Progress = Math.Max(t.Progress, value);
                     if (value >= 1.0 && !string.IsNullOrEmpty(t.Sha1))
                         t.State = DownloadState.Verifying; // 进入校验阶段
@@ -303,6 +315,7 @@ public static class ImportManager
 
             lock (Lock)
             {
+                if (!ReferenceEquals(t.Cts, myCts)) return;
                 t.Error = "";
                 t.State = DownloadState.Downloading;
             }
@@ -312,6 +325,7 @@ public static class ImportManager
 
             lock (Lock)
             {
+                if (!ReferenceEquals(t.Cts, myCts)) return;
                 t.Progress = 1;
                 t.State = DownloadState.Done;
             }
@@ -321,6 +335,7 @@ public static class ImportManager
         {
             lock (Lock)
             {
+                if (!ReferenceEquals(t.Cts, myCts)) return;
                 t.Error = "已取消";
                 t.State = DownloadState.Cancelled;
             }
@@ -330,6 +345,7 @@ public static class ImportManager
         {
             lock (Lock)
             {
+                if (!ReferenceEquals(t.Cts, myCts)) return;
                 t.Error = ex.Message;
                 t.Progress = 0;
                 t.State = DownloadState.Failed;

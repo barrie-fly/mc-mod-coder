@@ -21,6 +21,8 @@ public static class ResourcePackExporter
     {
         var written = new List<string>();
         Directory.CreateDirectory(outputRoot);
+        // 命名空间作为目录名：净化非法字符，避免 "../../" 之类的值写出输出目录
+        nameSpace = SanitizeNamespace(nameSpace);
 
         // pack.mcmeta
         var meta = Path.Combine(outputRoot, "pack.mcmeta");
@@ -29,27 +31,30 @@ public static class ResourcePackExporter
         File.WriteAllBytes(Path.Combine(outputRoot, "pack.png"), WriteablePngPlaceholder());
 
         string assets = Path.Combine(outputRoot, "assets", nameSpace);
+        var assetsFull = Path.GetFullPath(assets);
         foreach (var (relRaw, png) in textures)
         {
-            // 边界防御：空路径 / 含 ".." 的路径直接跳过，防止写出输出目录
-            var rel = (relRaw ?? "").Replace('\\', '/').Trim('/');
-            if (rel.Length == 0 || rel.Split('/').Contains("..")) continue;
-            var pngPath = Path.Combine(assets, "textures", rel.Replace('/', Path.DirectorySeparatorChar) + ".png");
+            // 边界防御：空路径 / ".." / 盘符 / 非法字符一律跳过，防止写出输出目录
+            var rel = SafeRelPath(relRaw);
+            if (rel == null) continue;
+            var pngPath = Path.GetFullPath(Path.Combine(assets, "textures", rel.Replace('/', Path.DirectorySeparatorChar) + ".png"));
+            if (!pngPath.StartsWith(assetsFull + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) continue;
             Directory.CreateDirectory(Path.GetDirectoryName(pngPath)!);
             File.WriteAllBytes(pngPath, png);
             written.Add(pngPath);
 
             // 物品自动生成 item 模型（16×16 视为物品；其余不生成，由 blockModels 提供）
-            // 需要存在目录分隔符（item/xxx），避免 LastIndexOf('/') 越界
             if ((rel.StartsWith("item/") || rel.StartsWith("block/") && blockModels == null) && rel.LastIndexOf('/') > 0)
             {
                 var name = Path.GetFileNameWithoutExtension(rel);
-                var modelPath = Path.Combine(assets, "models", rel.Replace('/', Path.DirectorySeparatorChar) + ".json");
+                var modelPath = Path.GetFullPath(Path.Combine(assets, "models", rel.Replace('/', Path.DirectorySeparatorChar) + ".json"));
+                if (!modelPath.StartsWith(assetsFull + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) continue;
                 Directory.CreateDirectory(Path.GetDirectoryName(modelPath)!);
                 if (!File.Exists(modelPath))
                 {
                     var parent = rel.StartsWith("item/") ? "item/generated" : "block/cube_all";
-                    var layer0 = $"{nameSpace}:textures/{rel}";
+                    // 模型纹理引用格式为 "命名空间:相对 textures 的路径"，不能带 textures/ 前缀
+                    var layer0 = $"{nameSpace}:{rel}";
                     var json = parent == "block/cube_all"
                         ? $$"""{ "parent": "block/cube_all", "textures": { "all": "{{layer0}}" } }"""
                         : $$"""{ "parent": "item/generated", "textures": { "layer0": "{{layer0}}" } }""";
@@ -60,15 +65,40 @@ public static class ResourcePackExporter
         }
 
         if (blockModels != null)
-            foreach (var (rel, json) in blockModels)
+            foreach (var (relRaw, json) in blockModels)
             {
-                var file = Path.Combine(assets, "models", rel.Replace('/', Path.DirectorySeparatorChar) + ".json");
+                var rel = SafeRelPath(relRaw);
+                if (rel == null) continue;
+                var file = Path.GetFullPath(Path.Combine(assets, "models", rel.Replace('/', Path.DirectorySeparatorChar) + ".json"));
+                if (!file.StartsWith(assetsFull + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) continue;
                 Directory.CreateDirectory(Path.GetDirectoryName(file)!);
                 File.WriteAllText(file, json);
                 written.Add(file);
             }
 
         return written;
+    }
+
+    /// <summary>净化命名空间：仅保留字母数字与 _ - .，且不能以点开头/结尾</summary>
+    private static string SanitizeNamespace(string? s)
+    {
+        var sb = new System.Text.StringBuilder();
+        foreach (var c in s ?? "")
+            sb.Append(char.IsLetterOrDigit(c) || c is '_' or '-' or '.' ? c : '_');
+        var r = sb.ToString().Trim('.', '_');
+        return r.Length == 0 ? "mymod" : r;
+    }
+
+    /// <summary>净化相对路径：拒绝空段、"."、".."、盘符与文件名非法字符；返回以 / 分隔的安全路径</summary>
+    private static string? SafeRelPath(string? raw)
+    {
+        var rel = (raw ?? "").Replace('\\', '/').Trim('/');
+        if (rel.Length == 0) return null;
+        var invalid = Path.GetInvalidFileNameChars();
+        var segments = rel.Split('/');
+        if (segments.Any(s => s.Length == 0 || s is "." or ".." || s.Contains(':') || s.IndexOfAny(invalid) >= 0))
+            return null;
+        return string.Join('/', segments);
     }
 
     /// <summary>将资源包目录打包为 .zip（可直接放入 resourcepacks）</summary>

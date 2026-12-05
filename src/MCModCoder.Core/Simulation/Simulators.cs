@@ -25,7 +25,9 @@ public class RedstoneGrid
 
     public void Place(int x, int y, SimBlock t)
     {
-        if (In(x, y)) { Type[x, y] = t; OnState[x, y] = t == SimBlock.Lever; Timer[x, y] = 0; }
+        // 新放置的拉杆/按钮默认关闭（与游戏一致）；旧实现把拉杆初始化为开启，
+        // 导致第一次点击反而把灯关掉，与「点击开启」的交互直觉和内置测试相反。
+        if (In(x, y)) { Type[x, y] = t; OnState[x, y] = false; Timer[x, y] = 0; }
     }
 
     public void Remove(int x, int y)

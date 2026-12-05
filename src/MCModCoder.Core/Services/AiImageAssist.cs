@@ -228,7 +228,10 @@ public static class AiImageAssist
         var json = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false)).RootElement;
 
         // 兼容 b64_json 与 url 两种返回
-        var first = json.GetProperty("data")[0];
+        if (!json.TryGetProperty("data", out var dataArr) || dataArr.ValueKind != JsonValueKind.Array ||
+            dataArr.GetArrayLength() == 0 || dataArr[0].ValueKind != JsonValueKind.Object)
+            throw new InvalidOperationException("服务返回中没有图片数据（data 缺失、为空或格式异常）。");
+        var first = dataArr[0];
         byte[] bytes;
         if (first.TryGetProperty("b64_json", out var b64) && b64.GetString() is { Length: > 0 } b64Str)
             bytes = Convert.FromBase64String(b64Str);
@@ -282,10 +285,11 @@ public static class AiImageAssist
         using var resp = await SendAsync(req, ct).ConfigureAwait(false);
         var json = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false)).RootElement;
 
-        if (!json.TryGetProperty("images", out var images) || images.GetArrayLength() == 0)
+        if (!json.TryGetProperty("images", out var images) || images.ValueKind != JsonValueKind.Array ||
+            images.GetArrayLength() == 0)
             throw new InvalidOperationException("SD WebUI 返回中没有图片数据，请确认服务已启动且 API 可访问。");
 
-        var b64 = images[0].GetString() ?? "";
+        var b64 = images[0].ValueKind == JsonValueKind.String ? images[0].GetString() ?? "" : "";
         // WebUI 可能附带 info 前缀头（如 "data:image/png;base64,"），去掉
         int comma = b64.IndexOf(',');
         if (b64.StartsWith("data:") && comma >= 0) b64 = b64[(comma + 1)..];
@@ -326,8 +330,11 @@ public static class AiImageAssist
         var slug = new string((prompt ?? "ai").Where(char.IsLetterOrDigit)
             .Take(16).ToArray());
         if (slug.Length == 0) slug = "ai";
-        var name = $"ai_{DateTime.Now:yyyyMMdd_HHmmss}_{slug}.png";
-        var path = Path.Combine(dir, name);
+        var name = $"ai_{DateTime.Now:yyyyMMdd_HHmmss}_{slug}";
+        var path = Path.Combine(dir, name + ".png");
+        // 同一秒内用相同提示词连续保存会重名，追加序号避免静默覆盖已生成的图片
+        int seq = 2;
+        while (File.Exists(path)) path = Path.Combine(dir, $"{name}_{seq++}.png");
         File.WriteAllBytes(path, pngBytes);
         return path;
     }

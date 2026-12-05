@@ -43,7 +43,8 @@ public static class AutoNaming
     {
         string prefix = Sanitize(modid);
         if (prefix.Length == 0) prefix = "tex";
-        return $"{prefix}_tex_{width}x_{Hash6(contentSignature)}";
+        // 修复：此前只拼了 width，生成 "16x_abcdef" 这类缺少高度且带歧义的名称
+        return $"{prefix}_tex_{Math.Max(1, width)}x{Math.Max(1, height)}_{Hash6(contentSignature)}";
     }
 
     /// <summary>

@@ -220,7 +220,8 @@ public static class DevAssistant
         var seen = new HashSet<string>(StringComparer.Ordinal);
         if (string.IsNullOrEmpty(codeBeforeCursor) || codeBeforeCursor.Length > MaxAnalyzeLength) return result;
 
-        var tail = codeBeforeCursor[^500..].Replace("\r\n", "\n");
+        var tail = (codeBeforeCursor.Length > 500 ? codeBeforeCursor[^500..] : codeBeforeCursor)
+            .Replace("\r\n", "\n");
         // 光标所在行已输入的部分（新行场景应为空或仅缩进）
         int lastLine = tail.LastIndexOf('\n');
         string curLine = lastLine >= 0 ? tail[(lastLine + 1)..] : tail;

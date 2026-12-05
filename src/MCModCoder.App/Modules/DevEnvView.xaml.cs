@@ -79,6 +79,13 @@ public partial class DevEnvView : UserControl
         string name = WizName.Text.Trim();
         string dir = WizDir.Text.Trim();
         if (name.Length == 0) { MessageBox.Show("请输入项目名称。"); return; }
+        // 项目名会作为 <名称>.mcmproj.json 的文件名，含 Windows 非法字符时会在保存项目时崩溃
+        if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+        {
+            MessageBox.Show("项目名称不能包含 \\ / : * ? \" < > | 等文件名非法字符。", "输入校验",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
         if (dir.Length == 0)
         {
             dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "MCModCoder", name);
@@ -106,6 +113,9 @@ public partial class DevEnvView : UserControl
                 "输入校验", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
+
+        // 新建项目会替换当前项目上下文，先确认旧项目代码已保存
+        if (Window.GetWindow(this) is MainWindow mw && !mw.ConfirmDiscardCodeChanges()) return;
 
         var p = new McProject
         {
@@ -400,7 +410,21 @@ public partial class DevEnvView : UserControl
             if (Directory.Exists(recipeDir) && Directory.GetFiles(recipeDir, "*.json").Length > 0)
             {
                 var recipes = Directory.GetFiles(recipeDir, "*.json")
-                    .Select(f => RecipeJsonSerializer.FromJson(Path.GetFileNameWithoutExtension(f), File.ReadAllText(f)))
+                    .Select(f =>
+                    {
+                        // 工作台保存的是 { app, recipe } 包装格式，需先取出 recipe 再解析；
+                        // 直接整段解析会得到"无图案的有序合成"这种错误配方。
+                        var text = File.ReadAllText(f);
+                        try
+                        {
+                            var node = System.Text.Json.Nodes.JsonNode.Parse(text);
+                            if (node is System.Text.Json.Nodes.JsonObject root &&
+                                root["recipe"] is System.Text.Json.Nodes.JsonObject wrapped)
+                                text = wrapped.ToJsonString();
+                        }
+                        catch { }
+                        return RecipeJsonSerializer.FromJson(Path.GetFileNameWithoutExtension(f), text);
+                    })
                     .Where(r => r != null).Cast<Core.Models.RecipeDefinition>().ToList();
                 if (recipes.Count() > 0)
                 {

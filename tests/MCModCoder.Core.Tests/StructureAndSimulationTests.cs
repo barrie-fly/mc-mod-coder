@@ -83,7 +83,7 @@ public class StructureAndSimulationTests
     }
 
     [Fact]
-    public void Redstone_LeverPowersWireAndLamp_ToggleOff()
+    public void Redstone_LeverStartsOff_ThenPowersWireAndLamp()
     {
         var grid = new RedstoneGrid(7, 3);
         grid.Place(0, 1, SimBlock.Lever);
@@ -91,10 +91,15 @@ public class StructureAndSimulationTests
         grid.Place(2, 1, SimBlock.Wire);
         grid.Place(3, 1, SimBlock.Lamp);
 
+        // 新放置的拉杆默认关闭（与游戏一致）
+        grid.Tick();
+        Assert.False(grid.OnState[3, 1]);
+
+        grid.Interact(0, 1);   // 点击开启
         grid.Tick();
         Assert.True(grid.OnState[3, 1]);
 
-        grid.Interact(0, 1);
+        grid.Interact(0, 1);   // 再点击关闭
         grid.Tick();
         Assert.False(grid.OnState[3, 1]);
     }
@@ -107,6 +112,7 @@ public class StructureAndSimulationTests
         grid.Place(1, 0, SimBlock.Wire);
         grid.Place(2, 0, SimBlock.Wire);
 
+        grid.Interact(0, 0);   // 拉杆默认关闭，先打开
         grid.Tick();
 
         Assert.Equal(15, grid.Strength[0, 0]);

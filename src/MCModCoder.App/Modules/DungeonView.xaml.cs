@@ -415,9 +415,13 @@ public partial class DungeonView : UserControl
             var g = System.Text.Json.JsonSerializer.Deserialize<DungeonGraph>(File.ReadAllText(dlg.FileName),
                 new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
             if (g == null) return;
-            _graph.Name = g.Name; _graph.Rules = g.Rules; _graph.Rooms = g.Rooms; _graph.Corridors = g.Corridors;
-            ModeFixed.IsChecked = g.Rules.Mode == "fixed"; ModeRandom.IsChecked = g.Rules.Mode != "fixed";
-            SeedBox.Text = g.Rules.Seed.ToString();
+            // 手工编辑/旧存档可能缺字段（Rules/Rooms/Corridors 为 null），归一化后再绑定
+            _graph.Name = string.IsNullOrWhiteSpace(g.Name) ? "NewDungeon" : g.Name;
+            _graph.Rules = g.Rules ?? new DungeonGenRules();
+            _graph.Rooms = g.Rooms ?? new List<DungeonRoom>();
+            _graph.Corridors = g.Corridors ?? new List<DungeonCorridor>();
+            ModeFixed.IsChecked = _graph.Rules.Mode == "fixed"; ModeRandom.IsChecked = _graph.Rules.Mode != "fixed";
+            SeedBox.Text = _graph.Rules.Seed.ToString();
             RefreshAll();
             AppContext.SetStatus($"地牢已加载：{dlg.FileName}");
         }

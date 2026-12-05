@@ -176,7 +176,8 @@ public class RecipeTests
 
             var written = RecipeJsonSerializer.ExportToDatapack(recipes, root, "rubymod");
 
-            var recipeDir = Path.GetFullPath(Path.Combine(root, "data", "rubymod", "recipe"));
+            // 默认 pack_format=15（1.20.x）→ 目录名仍为 recipes；1.21+（≥48）为 recipe
+            var recipeDir = Path.GetFullPath(Path.Combine(root, "data", "rubymod", "recipes"));
             var jsonFiles = written.Where(f => f.EndsWith(".json") && f != Path.Combine(root, "pack.mcmeta")).ToList();
             Assert.Equal(2, jsonFiles.Count);
             Assert.All(jsonFiles, f => Assert.StartsWith(recipeDir + Path.DirectorySeparatorChar, Path.GetFullPath(f)));

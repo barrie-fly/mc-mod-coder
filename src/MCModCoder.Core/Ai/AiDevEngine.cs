@@ -50,6 +50,7 @@ public static class RequirementAnalyzer
 
     public static RequirementFacts Analyze(string text)
     {
+        text ??= "";
         var facts = new RequirementFacts { Raw = text };
 
         // MC 版本：取「1.x / 1.x.y / 26.x」中能命中版本矩阵的

@@ -111,11 +111,14 @@ public class DungeonGraph
         }
         if (Rules.IncludeBoss && normals.Count > 2)
         {
-            // 距入口最远的作为 BOSS 房
+            // 距入口最远的作为 BOSS 房；前序宝物/刷怪分配可能已占满普通房间，此处必须容错
             var far = normals.Where(r => r.Kind == "normal")
-                .OrderByDescending(r => Math.Abs(r.X) + Math.Abs(r.Y)).First();
-            far.Kind = "boss";
-            far.W = Math.Max(far.W, 15); far.H = Math.Max(far.H, 15);
+                .OrderByDescending(r => Math.Abs(r.X) + Math.Abs(r.Y)).FirstOrDefault();
+            if (far != null)
+            {
+                far.Kind = "boss";
+                far.W = Math.Max(far.W, 15); far.H = Math.Max(far.H, 15);
+            }
         }
 
         // 4) 环路连接

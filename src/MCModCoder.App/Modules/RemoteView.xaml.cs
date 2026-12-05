@@ -339,10 +339,10 @@ public partial class RemoteView : UserControl
     private static string SafeName(string name)
     {
         var sb = new System.Text.StringBuilder();
-        foreach (var ch in name)
+        foreach (var ch in name ?? "")
             sb.Append(System.IO.Path.GetInvalidFileNameChars().Contains(ch) ? '_' : ch);
-        var s = sb.ToString().Trim();
-        return s.Length == 0 ? "modpack" : s;
+        var s = sb.ToString().Trim().TrimEnd('.');
+        return s.Length == 0 || s is "." or ".." ? "modpack" : s;
     }
 
     /// <summary>安全拼接相对路径（防路径穿越），非法返回 null</summary>
@@ -557,7 +557,10 @@ public partial class RemoteView : UserControl
 
             foreach (var f in all)
             {
-                var dest = System.IO.Path.Combine(AppContext.DirRemote(p), "mods", f.FileName);
+                // 远端文件名不可信：只取文件名并净化，防止路径穿越或非法字符导致下载失败
+                var modsDir = System.IO.Path.Combine(AppContext.DirRemote(p), "mods");
+                var safeFile = SafeName(System.IO.Path.GetFileName(f.FileName.Replace('\\', '/')));
+                var dest = System.IO.Path.Combine(modsDir, safeFile);
                 ImportManager.Enqueue(string.IsNullOrEmpty(f.DisplayName) ? hit.Name : f.DisplayName,
                     f.Url, dest, string.IsNullOrEmpty(f.Sha1) ? null : f.Sha1, f.SizeBytes, f.Platform);
             }
@@ -620,7 +623,9 @@ public partial class RemoteView : UserControl
         }
 
         var subdir = _currentIsPack ? "packs" : "mods";
-        var dest = System.IO.Path.Combine(AppContext.DirRemote(p), subdir, chosen.FileName);
+        var remoteDir = System.IO.Path.Combine(AppContext.DirRemote(p), subdir);
+        var destFile = SafeName(System.IO.Path.GetFileName(chosen.FileName.Replace('\\', '/')));
+        var dest = System.IO.Path.Combine(remoteDir, destFile);
         ImportManager.Enqueue(string.IsNullOrEmpty(chosen.DisplayName) ? _selectedHit.Name : chosen.DisplayName,
             chosen.Url, dest, string.IsNullOrEmpty(chosen.Sha1) ? null : chosen.Sha1, chosen.SizeBytes, chosen.Platform);
         ImportManager.Start();

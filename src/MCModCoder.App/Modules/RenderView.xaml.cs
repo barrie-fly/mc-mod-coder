@@ -285,6 +285,8 @@ public partial class RenderView : UserControl
     // ---------- 动画曲线 ----------
     private void RefreshKeys()
     {
+        _acfg.Keys ??= new List<AnimKeyframe>();
+        _acfg.Keys.RemoveAll(k => k == null);
         _acfg.Keys.Sort((a, b) => a.Time.CompareTo(b.Time));
         KeyList.ItemsSource = _acfg.Keys
             .Select((k, i) => $"#{i}   t = {k.Time:0.00}    v = {k.Value:0.00}").ToList();
@@ -511,10 +513,16 @@ public partial class RenderView : UserControl
         {
             var bundle = JsonSerializer.Deserialize<EffectBundle>(File.ReadAllText(dlg.FileName));
             if (bundle == null) throw new InvalidDataException("文件内容为空或格式不正确。");
-            CopyProps(bundle.Particle, _pcfg);
-            CopyProps(bundle.Material, _mcfg);
-            _acfg.Name = bundle.Animation.Name;
-            _acfg.Keys = bundle.Animation.Keys;
+            // 手写/旧版 JSON 可能把对象写成 null（尤其是 Animation.Keys），
+            // 一旦把 null 赋给 _acfg.Keys，定时器每帧 Sample() 都会 NRE，只能重启恢复
+            CopyProps(bundle.Particle ?? new ParticleConfig(), _pcfg);
+            CopyProps(bundle.Material ?? new MaterialConfig(), _mcfg);
+            var anim = bundle.Animation ?? new AnimationConfig();
+            _acfg.Name = string.IsNullOrWhiteSpace(anim.Name) ? "SizeOverLife" : anim.Name;
+            _acfg.Keys = (anim.Keys ?? new List<AnimKeyframe>())
+                .Where(k => k != null)
+                .OrderBy(k => k.Time)
+                .ToList();
             ApplyParticle();
             ApplyMaterial();
             ApplyAnim();

@@ -48,7 +48,8 @@ public static class AiSkills
         if (Path.IsPathRooted(rel) || rel.Contains(':') || rel.Split('/').Contains(".."))
         { error = $"非法路径（禁止绝对路径与 .. 穿越）：{rel}"; return false; }
         full = Path.GetFullPath(Path.Combine(p.ProjectDir, rel.Replace('/', Path.DirectorySeparatorChar)));
-        if (!full.StartsWith(Path.GetFullPath(p.ProjectDir), StringComparison.OrdinalIgnoreCase))
+        var rootFull = Path.GetFullPath(p.ProjectDir).TrimEnd(Path.DirectorySeparatorChar);
+        if (!full.StartsWith(rootFull + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
         { error = $"路径越出项目目录：{rel}"; return false; }
         return true;
     }
@@ -213,11 +214,19 @@ public class GenerateCodeSkill : ISkill
         {
             "tool" => "tool", "food" => "food", "block" => "block", _ => "item"
         };
-        var display = args.GetValueOrDefault("name", "") is { Length: > 0 } n ? n : id;
+        var display = args.GetValueOrDefault("name", "") is { Length: > 0 } n ? SanitizeDisplay(n) : id;
 
-        string code = BuildJava(p, id, kind, display);
-        var rel = $"src/main/java/{p.JavaPackagePath}/{Pascal(id)}.java";
-        Directory.CreateDirectory(Path.Combine(p.ProjectDir, "src", "main", "java", p.JavaPackagePath));
+        // 包名逐段净化：手工编辑的项目文件可能给出 "com..x" / 含非法字符，直接用于路径会写到项目外
+        var pkgSegs = (p.Package ?? "").Split('.')
+            .Select(SanitizePackageSegment)
+            .Where(s => s.Length > 0)
+            .ToList();
+        if (pkgSegs.Count == 0) pkgSegs.AddRange(new[] { "com", "example", "mymod" });
+        var pkg = string.Join(".", pkgSegs);
+
+        string code = BuildJava(p, id, kind, display, pkg);
+        var rel = $"src/main/java/{string.Join('/', pkgSegs)}/{Pascal(id)}.java";
+        Directory.CreateDirectory(Path.Combine(p.ProjectDir, "src", "main", "java", string.Join(Path.DirectorySeparatorChar, pkgSegs)));
         File.WriteAllText(Path.Combine(p.ProjectDir, rel.Replace('/', Path.DirectorySeparatorChar)), code);
         return SkillResult.Ok($"已生成 {kind} 注册类 {Pascal(id)}.java（{p.ModLoader} 模板）",
             new() { ["path"] = rel, ["className"] = Pascal(id), ["id"] = id, ["kind"] = kind });
@@ -233,16 +242,31 @@ public class GenerateCodeSkill : ISkill
         return r.Length > 64 ? r[..64] : r;
     }
 
+    /// <summary>包名分段净化：仅保留小写字母数字下划线，且不以数字开头（Java 包名规则）</summary>
+    private static string SanitizePackageSegment(string s)
+    {
+        var t = new string((s ?? "").ToLowerInvariant().Where(c => char.IsAsciiLetterOrDigit(c) || c == '_').ToArray()).Trim('_');
+        if (t.Length == 0) return "";
+        if (char.IsDigit(t[0])) t = "_" + t;
+        return t.Length > 32 ? t[..32] : t;
+    }
+
+    /// <summary>显示名净化：去掉换行与注释结束符，避免破坏生成的 Java 注释</summary>
+    private static string SanitizeDisplay(string s)
+    {
+        var t = (s ?? "").Replace("\r", " ").Replace("\n", " ").Replace("*/", "* /").Trim();
+        return t.Length > 40 ? t[..40] : t;
+    }
+
     internal static string Pascal(string id)
     {
         return string.Concat(id.Split('_', StringSplitOptions.RemoveEmptyEntries)
             .Select(w => w.Length == 0 ? "" : char.ToUpperInvariant(w[0]) + w[1..]));
     }
 
-    private static string BuildJava(McProject p, string id, string kind, string display)
+    private static string BuildJava(McProject p, string id, string kind, string display, string pkg)
     {
         string cls = Pascal(id);
-        string pkg = p.Package;
         string main = p.MainClass;
         string upper = id.ToUpperInvariant();
         return p.ModLoader switch
@@ -364,7 +388,8 @@ public class GenerateResourceSkill : ISkill
             .Select(GenerateCodeSkill.SanitizeId).Where(s => s.Length > 0).Distinct().ToList();
         if (ids.Count == 0) return SkillResult.Fail("没有合法的注册 ID");
         var isBlock = string.Equals(args.GetValueOrDefault("kind", "item"), "block", StringComparison.OrdinalIgnoreCase);
-        var modid = p.ModId.ToLowerInvariant();
+        var modid = GenerateCodeSkill.SanitizeId(p.ModId);
+        if (modid.Length == 0) modid = "mymod";
 
         int written = 0;
         foreach (var id in ids)
@@ -395,7 +420,7 @@ public class GenerateRecipeSkill : ISkill
 {
     public string Name => "resource.recipe";
     public string DisplayName => "生成配方";
-    public string Description => "生成合成/熔炼配方 JSON 到 src/main/resources/data/<modid>/recipes/，格式 pattern=A/B/C，key=X=minecraft:iron_ingot";
+    public string Description => "生成合成/熔炼配方 JSON 到 src/main/resources/data/<modid>/recipe(s)/（1.21+ 为 recipe，旧版本为 recipes），格式 pattern=A/B/C，key=X=minecraft:iron_ingot";
     public SkillCategory Category => SkillCategory.Resource;
     public IReadOnlyList<SkillParam> Params { get; } = new[]
     {
@@ -412,6 +437,8 @@ public class GenerateRecipeSkill : ISkill
         if (p == null || string.IsNullOrWhiteSpace(p.ProjectDir)) return SkillResult.Fail("缺少项目上下文，请先创建或打开项目");
         var result = GenerateCodeSkill.SanitizeId(args.GetValueOrDefault("result", ""));
         if (result.Length == 0) return SkillResult.Fail("产物 ID 非法");
+        var modid = GenerateCodeSkill.SanitizeId(p.ModId);
+        if (modid.Length == 0) modid = "mymod";
         var typeStr = (args.GetValueOrDefault("type", "shaped") ?? "shaped").ToLowerInvariant();
         var type = typeStr switch
         {
@@ -424,9 +451,9 @@ public class GenerateRecipeSkill : ISkill
 
         var recipe = new RecipeDefinition
         {
-            Id = $"{p.ModId.ToLowerInvariant()}:{result}",
+            Id = $"{modid}:{result}",
             Type = type,
-            Result = new ResultSpec { Item = $"{p.ModId.ToLowerInvariant()}:{result}", Count = 1 },
+            Result = new ResultSpec { Item = $"{modid}:{result}", Count = 1 },
             Description = "AI 引擎生成",
         };
 
@@ -465,13 +492,13 @@ public class GenerateRecipeSkill : ISkill
             recipe.Ingredient = IngredientSpec.Parse(first);
         }
 
-        var dir = Path.Combine(p.ProjectDir, "src", "main", "resources", "data",
-            p.ModId.ToLowerInvariant(), "recipes");
+        var folder = RecipeJsonSerializer.FolderName(McVersions.Find(p.McVersion)?.DataPackFormat ?? 15);
+        var dir = Path.Combine(p.ProjectDir, "src", "main", "resources", "data", modid, folder);
         Directory.CreateDirectory(dir);
         var file = Path.Combine(dir, result + ".json");
         File.WriteAllText(file, RecipeJsonSerializer.ToDatapackJson(recipe));
         return SkillResult.Ok($"配方已生成：{result}.json（{type}）",
-            new() { ["path"] = $"src/main/resources/data/{p.ModId.ToLowerInvariant()}/recipes/{result}.json", ["id"] = recipe.Id });
+            new() { ["path"] = $"src/main/resources/data/{modid}/{folder}/{result}.json", ["id"] = recipe.Id });
     }
 }
 
@@ -488,7 +515,9 @@ public class ExportResourcePackSkill : ISkill
     {
         var p = ctx.Project;
         if (p == null || string.IsNullOrWhiteSpace(p.ProjectDir)) return SkillResult.Fail("缺少项目上下文，请先创建或打开项目");
-        var assets = Path.Combine(p.ProjectDir, "src", "main", "resources", "assets", p.ModId.ToLowerInvariant(), "textures");
+        var modid = GenerateCodeSkill.SanitizeId(p.ModId);
+        if (modid.Length == 0) modid = "mymod";
+        var assets = Path.Combine(p.ProjectDir, "src", "main", "resources", "assets", modid, "textures");
         var textures = new List<(string RelPath, byte[] Png)>();
         if (Directory.Exists(assets))
             foreach (var png in Directory.EnumerateFiles(assets, "*.png", SearchOption.AllDirectories))
@@ -496,7 +525,7 @@ public class ExportResourcePackSkill : ISkill
 
         var outRoot = Path.Combine(p.ProjectDir, "modpack", "resourcepack");
         var ver = McVersions.Find(p.McVersion);
-        var written = ResourcePackExporter.Generate(outRoot, p.ModId.ToLowerInvariant(), ver?.PackFormat ?? 15, textures);
+        var written = ResourcePackExporter.Generate(outRoot, modid, ver?.PackFormat ?? 15, textures);
         var zip = ResourcePackExporter.PackAsZip(outRoot, Path.Combine(p.ProjectDir, "modpack", "resourcepack.zip"));
         return SkillResult.Ok($"资源包已导出：{written.Count} 个文件 → {zip}",
             new() { ["dir"] = "modpack/resourcepack", ["zip"] = "modpack/resourcepack.zip", ["files"] = written.Count.ToString() });
@@ -536,17 +565,30 @@ public class BuildProjectSkill : ISkill
         using var proc = System.Diagnostics.Process.Start(psi);
         if (proc == null) return SkillResult.Fail("无法启动 Gradle 进程");
         var tail = new List<string>();
-        proc.OutputDataReceived += (_, e) => { if (e.Data != null) { tail.Add(e.Data); ctx.WriteLog("  | " + e.Data); } };
+        var tailLock = new object();
+        proc.OutputDataReceived += (_, e) =>
+        {
+            if (e.Data == null) return;
+            lock (tailLock) { tail.Add(e.Data); if (tail.Count > 200) tail.RemoveAt(0); }
+            ctx.WriteLog("  | " + e.Data);
+        };
         proc.ErrorDataReceived += (_, e) => { if (e.Data != null) ctx.WriteLog("  | [stderr] " + e.Data); };
         proc.BeginOutputReadLine(); proc.BeginErrorReadLine();
-        proc.WaitForExit(10 * 60 * 1000);
+        if (!proc.WaitForExit(10 * 60 * 1000))
+        {
+            try { proc.Kill(entireProcessTree: true); } catch { }
+            return SkillResult.Fail("Gradle 构建超时（10 分钟），已终止进程。");
+        }
+        proc.WaitForExit();   // 等待异步输出全部排空，避免读到不完整的日志
         var libs = Path.Combine(p.ProjectDir, p.Build.OutputDir.Replace('/', Path.DirectorySeparatorChar));
         var jar = Directory.Exists(libs)
             ? Directory.GetFiles(libs, "*.jar").OrderByDescending(f => File.GetLastWriteTime(f)).FirstOrDefault()
             : null;
+        List<string> tailSnapshot;
+        lock (tailLock) tailSnapshot = tail.TakeLast(20).ToList();
         if (proc.ExitCode != 0 || jar == null)
             return SkillResult.Fail($"Gradle 构建失败（退出码 {proc.ExitCode}）",
-                string.Join("\n", tail.TakeLast(20)));
+                string.Join("\n", tailSnapshot));
         return SkillResult.Ok($"Gradle 构建成功：{Path.GetFileName(jar)}",
             new() { ["jar"] = Path.GetRelativePath(p.ProjectDir, jar), ["mode"] = "real" });
     }
@@ -561,61 +603,84 @@ public class BuildProjectSkill : ISkill
 
         var libsDir = Path.Combine(p.ProjectDir, p.Build.OutputDir.Replace('/', Path.DirectorySeparatorChar));
         Directory.CreateDirectory(libsDir);
-        var jarPath = Path.Combine(libsDir, $"{p.ModId.ToLowerInvariant()}-1.0.0.jar");
+        var modid = GenerateCodeSkill.SanitizeId(p.ModId);
+        if (modid.Length == 0) modid = "mymod";
+        var jarPath = Path.Combine(libsDir, $"{modid}-1.0.0.jar");
         using (var fs = new FileStream(jarPath, FileMode.Create))
         using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
         {
-            var modid = p.ModId.ToLowerInvariant();
-            WriteEntry(zip, "META-INF/MANIFEST.MF",
+            // 资源目录可能同样包含描述文件，先记录已写条目，避免 jar 中出现重复条目
+            var entryNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            void AddText(string name, string content)
+            {
+                if (entryNames.Add(name)) WriteEntry(zip, name, content);
+            }
+            AddText("META-INF/MANIFEST.MF",
                 "Manifest-Version: 1.0\r\n" +
                 $"Implementation-Title: {p.Name}\r\nBuilt-By: MCModCoder-AI-Engine\r\n\r\n");
             // 加载器描述文件（进 jar 的关键元数据）
             switch (p.ModLoader)
             {
                 case "NeoForge":
-                    WriteEntry(zip, "META-INF/neoforge.mods.toml", LoaderToml(p, "neoforge"));
+                    AddText("META-INF/neoforge.mods.toml", LoaderToml(p, "neoforge"));
                     break;
                 case "Fabric" or "Rift":
-                    WriteEntry(zip, "fabric.mod.json",
-                        $$"""{ "schemaVersion": 1, "id": "{{modid}}", "version": "1.0.0", "name": "{{p.Name}}" }""");
+                    AddText("fabric.mod.json",
+                        $$"""{ "schemaVersion": 1, "id": "{{modid}}", "version": "1.0.0", "name": "{{JsonStr(p.Name)}}" }""");
                     break;
                 default:
-                    WriteEntry(zip, "META-INF/mods.toml", LoaderToml(p, "forge"));
+                    AddText("META-INF/mods.toml", LoaderToml(p, "forge"));
                     if (p.McVersion == "1.12.2")
-                        WriteEntry(zip, "mcmod.info",
-                            $$"""[{ "modid": "{{modid}}", "name": "{{p.Name}}", "version": "1.0.0", "mcversion": "{{p.McVersion}}" }]""");
+                        AddText("mcmod.info",
+                            $$"""[{ "modid": "{{modid}}", "name": "{{JsonStr(p.Name)}}", "version": "1.0.0", "mcversion": "{{p.McVersion}}" }]""");
                     break;
             }
-            WriteEntry(zip, "pack.mcmeta",
-                $$"""{ "pack": { "pack_format": {{McVersions.Find(p.McVersion)?.PackFormat ?? 15}}, "description": "{{p.Name}} 资源" } }""");
+            AddText("pack.mcmeta",
+                $$"""{ "pack": { "pack_format": {{McVersions.Find(p.McVersion)?.PackFormat ?? 15}}, "description": "{{JsonStr(p.Name)}} 资源" } }""");
             // 收录项目资源文件
             if (Directory.Exists(resDir))
                 foreach (var f in Directory.EnumerateFiles(resDir, "*", SearchOption.AllDirectories))
-                    WriteEntry(zip, Path.GetRelativePath(resDir, f).Replace('\\', '/'), File.ReadAllBytes(f));
+                {
+                    var entry = Path.GetRelativePath(resDir, f).Replace('\\', '/');
+                    if (entryNames.Add(entry)) WriteEntry(zip, entry, File.ReadAllBytes(f));
+                }
         }
-        return SkillResult.Ok($"模拟构建完成：{p.ModId.ToLowerInvariant()}-1.0.0.jar（{javaFiles} 源码 / {resFiles} 资源）",
-            new() { ["jar"] = $"{p.Build.OutputDir}/{p.ModId.ToLowerInvariant()}-1.0.0.jar", ["mode"] = "simulated" });
+        return SkillResult.Ok($"模拟构建完成：{modid}-1.0.0.jar（{javaFiles} 源码 / {resFiles} 资源）",
+            new() { ["jar"] = $"{p.Build.OutputDir}/{modid}-1.0.0.jar", ["mode"] = "simulated" });
     }
 
-    private static string LoaderToml(McProject p, string loader) =>
+    /// <summary>JSON 字符串内容转义：名称/描述等用户输入可能含引号、反斜杠或换行</summary>
+    private static string JsonStr(string? s) => (s ?? "")
+        .Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "").Replace("\n", " ");
+
+    /// <summary>TOML 基本字符串内容转义</summary>
+    private static string TomlStr(string? s) => (s ?? "")
+        .Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "").Replace("\n", " ");
+
+    private static string LoaderToml(McProject p, string loader)
+    {
+        var modid = GenerateCodeSkill.SanitizeId(p.ModId);
+        if (modid.Length == 0) modid = "mymod";
+        return
         $$"""
         modLoader = "javafml"
         loaderVersion = "[1,)"
         license = "All Rights Reserved"
 
         [[mods]]
-        modId = "{{p.ModId.ToLowerInvariant()}}"
+        modId = "{{modid}}"
         version = "1.0.0"
-        displayName = "{{p.Name}}"
-        authors = "{{p.Author}}"
-        description = "{{p.Description}}"
+        displayName = "{{TomlStr(p.Name)}}"
+        authors = "{{TomlStr(p.Author)}}"
+        description = "{{TomlStr(p.Description)}}"
 
-        [[dependencies.{{p.ModId.ToLowerInvariant()}}]]
+        [[dependencies.{{modid}}]]
         modId = "{{loader}}"
         mandatory = true
         versionRange = "[1,)"
         ordering = "NONE"
         """;
+    }
 
     private static void WriteEntry(ZipArchive zip, string entryName, string content)
     {
@@ -685,12 +750,14 @@ public class PackageModpackSkill : ISkill
             string.Join("\n", p.Dependencies.Select(d => d.Coordinate)));
         n++;
 
-        // 4. 压缩（先写到项目根再移入 outDir，避免把正在压缩的 zip 打包进自身）
+        // 4. 压缩（先删除旧 zip，避免把上一版 modpack.zip 一起打包进新包）
         var zipPath = Path.Combine(outDir, "modpack.zip");
-        var tmpZip = Path.Combine(p.ProjectDir, $"{p.ModId.ToLowerInvariant()}-modpack.tmp.zip");
+        var safeId = GenerateCodeSkill.SanitizeId(p.ModId);
+        if (safeId.Length == 0) safeId = "mymod";
+        var tmpZip = Path.Combine(p.ProjectDir, $"{safeId}-modpack.tmp.zip");
         if (File.Exists(tmpZip)) File.Delete(tmpZip);
-        ZipFile.CreateFromDirectory(outDir, tmpZip);
         if (File.Exists(zipPath)) File.Delete(zipPath);
+        ZipFile.CreateFromDirectory(outDir, tmpZip);
         File.Move(tmpZip, zipPath);
         return SkillResult.Ok($"整合包已生成：modpack/（{n} 项）→ modpack.zip",
             new() { ["dir"] = "modpack", ["zip"] = "modpack/modpack.zip", ["items"] = n.ToString() });

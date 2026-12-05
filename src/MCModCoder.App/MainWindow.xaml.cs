@@ -93,20 +93,28 @@ public partial class MainWindow : Window
 
     private void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
-        if (ContentHost.Content is CodeEditorView { HasUnsavedChanges: true })
+        if (!ConfirmDiscardCodeChanges()) e.Cancel = true;
+    }
+
+    /// <summary>
+    /// 检查缓存的代码编辑器是否有未保存更改（即使用户已切换到其它模块也要提示，否则会静默丢失代码）。
+    /// 返回 false 表示用户取消或保存失败，调用方应中止当前操作。
+    /// </summary>
+    internal bool ConfirmDiscardCodeChanges()
+    {
+        var codeView = _views.TryGetValue("code", out var v) ? v as CodeEditorView : null;
+        if (codeView == null || !codeView.HasUnsavedChanges) return true;
+
+        var r = MessageBox.Show(this, "代码编辑器中有未保存的更改，继续前要保存吗？\n\n「是」保存 ·「否」不保存 ·「取消」留在当前界面",
+            "未保存的更改", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning);
+        if (r == MessageBoxResult.Cancel) return false;
+        if (r == MessageBoxResult.Yes && !codeView.SaveFromExternal())
         {
-            var r = MessageBox.Show(this, "代码编辑器中有未保存的更改，退出前要保存吗？\n\n「是」保存并退出 ·「否」不保存直接退出 ·「取消」留在工作台",
-                "未保存的更改", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning);
-            if (r == MessageBoxResult.Cancel) { e.Cancel = true; return; }
-            if (r == MessageBoxResult.Yes && !(ContentHost.Content as CodeEditorView)!.SaveFromExternal())
-            {
-                // 保存失败（如文件被占用）时留在应用内，让用户自行处理
-                MessageBox.Show(this, "保存未成功，已取消退出。请检查文件是否被占用后重试。",
-                    "退出中止", MessageBoxButton.OK, MessageBoxImage.Warning);
-                e.Cancel = true;
-                return;
-            }
+            MessageBox.Show(this, "保存未成功，操作已取消。请检查文件是否被占用后重试。",
+                "已取消", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
         }
+        return true;
     }
 
     // ================= 外观：主题 / 排版 =================
@@ -296,6 +304,9 @@ public partial class MainWindow : Window
                 MessageBox.Show(this, "项目文件不存在：" + full, "错误", MessageBoxButton.OK, MessageBoxImage.Error);
                 return;
             }
+
+            // 切换项目会替换代码编辑器内容，先确认旧项目的未保存代码
+            if (!ConfirmDiscardCodeChanges()) return;
 
             var p = System.Text.Json.JsonSerializer.Deserialize<McProject>(
                 System.IO.File.ReadAllText(full),

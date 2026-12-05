@@ -58,7 +58,8 @@ public static class DownloadService
                 {
                     // 最多重试 3 次，指数退避 1s/2s/4s；.part 保留供 Range 续传
                     if (attempt >= 3) throw;
-                    await Task.Delay(TimeSpan.FromSeconds(Math.Pow(2, attempt)), CancellationToken.None);
+                    // 传入 ct：取消时立即结束退避，而不是继续等满 4 秒
+                    await Task.Delay(TimeSpan.FromSeconds(Math.Pow(2, attempt)), ct);
                 }
             }
 

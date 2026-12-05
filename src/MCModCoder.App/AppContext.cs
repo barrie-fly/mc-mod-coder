@@ -28,6 +28,9 @@ public static class AppContext
 
         // 关键字段同样可能为 null（手工编辑/旧版本文件），归一化避免各模块访问时 NRE
         p.Name = string.IsNullOrWhiteSpace(p.Name) ? "未命名项目" : p.Name.Trim();
+        // 名称参与 <名称>.mcmproj.json 文件名，含非法字符时后续保存会抛异常
+        if (p.Name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            throw new InvalidDataException("项目名称包含文件名非法字符（\\ / : * ? \" < > |），请修改项目文件中的 Name 字段。");
         p.ModId = string.IsNullOrWhiteSpace(p.ModId) ? "mymod" : p.ModId.Trim();
         p.McVersion = string.IsNullOrWhiteSpace(p.McVersion) ? "1.20.1" : p.McVersion.Trim();
         p.ModLoader = string.IsNullOrWhiteSpace(p.ModLoader) ? "Forge" : p.ModLoader.Trim();

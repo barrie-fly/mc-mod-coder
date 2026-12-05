@@ -31,6 +31,7 @@ public static partial class LogAnalyzer
 
     public static LogEntry ParseLine(string line)
     {
+        line ??= "";
         var m = McLogRegex().Match(line);
         if (m.Success)
         {
@@ -49,7 +50,9 @@ public static partial class LogAnalyzer
     public static List<LogFinding> Analyze(IEnumerable<LogEntry> entries)
     {
         var findings = new List<LogFinding>();
-        var msgs = entries.Select(e => e.Message).ToList();
+        // 先物化，避免对同一条懒加载序列多次枚举（文件流/生成器二次枚举可能抛异常或结果不一致）
+        var list = entries as IList<LogEntry> ?? entries.ToList();
+        var msgs = list.Select(e => e.Message ?? "").ToList();
 
         // 崩溃报告
         if (msgs.Any(m => m.Contains("Crash report") || m.Contains("The game crashed")))
@@ -92,8 +95,8 @@ public static partial class LogAnalyzer
             });
 
         // 统计
-        int errors = entries.Count(e => e.IsError);
-        int warns = entries.Count(e => e.IsWarn);
+        int errors = list.Count(e => e.IsError);
+        int warns = list.Count(e => e.IsWarn);
         findings.Add(new LogFinding
         {
             Title = "日志统计",

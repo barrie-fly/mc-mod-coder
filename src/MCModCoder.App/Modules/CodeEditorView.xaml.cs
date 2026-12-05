@@ -628,6 +628,10 @@ public class ExampleEvents {
     {
         string formatted = CodeAssist.FormatCode(GetText());
         SetText(formatted);
+        // 格式化改变了文档内容，但 SetText 期间抑制了 TextChanged，需手动标记为未保存；
+        // 否则关闭/切换项目时不会提示，格式化结果会被静默丢弃。
+        _dirty = true;
+        UpdateFileLabel();
         CodeStatus.Text = "已格式化（统一 4 空格缩进）。";
         TrackOp("格式化");
     }
@@ -666,6 +670,7 @@ public class ExampleEvents {
 
     private void SaveFile_Click(object sender, RoutedEventArgs e)
     {
+        string target = _filePath ?? "";
         if (_filePath == null)
         {
             var dlg = new SaveFileDialog { Filter = "Java 源文件|*.java|JSON|*.json|GLSL|*.glsl|全部文件|*.*" };
@@ -674,8 +679,11 @@ public class ExampleEvents {
             {
                 try
                 {
-                    string pkgDir = Path.Combine(new[] { AppContext.DirCode(p) }
-                        .Concat(p.Package.Split('.')).ToArray());
+                    var pkgSegments = (p.Package ?? "").Split('.')
+                        .Select(s => s.Trim())
+                        .Where(s => s.Length > 0 && s != "." && s != "..")
+                        .ToArray();
+                    string pkgDir = Path.Combine(new[] { AppContext.DirCode(p) }.Concat(pkgSegments).ToArray());
                     Directory.CreateDirectory(pkgDir);
                     dlg.InitialDirectory = pkgDir;
                     dlg.FileName = McProject.MakeClassName(p.Name) + ".java";
@@ -683,11 +691,11 @@ public class ExampleEvents {
                 catch { /* 目录创建失败时退回默认位置 */ }
             }
             if (dlg.ShowDialog() != true) return;
-            _filePath = dlg.FileName;
+            target = dlg.FileName;
         }
         try
         {
-            SafeFile.WriteAllText(_filePath, GetText(), backup: false);
+            SafeFile.WriteAllText(target, GetText(), backup: false);
         }
         catch (Exception ex)
         {
@@ -695,6 +703,7 @@ public class ExampleEvents {
                 MessageBoxButton.OK, MessageBoxImage.Error);
             return;
         }
+        _filePath = target;   // 仅在写入成功后记录路径，失败后可重新选择保存位置
         _dirty = false;
         UpdateFileLabel();
         CodeStatus.Text = "已保存：" + _filePath;

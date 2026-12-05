@@ -9,6 +9,7 @@ namespace MCModCoder.Core.IO;
 public static class SafeFile
 {
     private static readonly UTF8Encoding Utf8NoBom = new(false);
+    private static int _seq;
 
     /// <summary>
     /// 原子写入文本文件。backup=true 时把旧内容备份为 &lt;path&gt;.bak（仅保留最近一版）。
@@ -22,15 +23,24 @@ public static class SafeFile
         var dir = Path.GetDirectoryName(full);
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
 
-        var tmp = full + ".tmp";
-        File.WriteAllText(tmp, content, Utf8NoBom);
-
-        if (backup && File.Exists(full))
+        // 唯一临时名：同一路径并发保存（下载历史/编辑器/项目文件）时不会互相覆盖或抢占
+        var tmp = $"{full}.{Environment.ProcessId}.{Interlocked.Increment(ref _seq)}.tmp";
+        try
         {
-            try { File.Copy(full, full + ".bak", overwrite: true); }
-            catch { /* 备份失败不影响主流程 */ }
-        }
+            File.WriteAllText(tmp, content, Utf8NoBom);
 
-        File.Move(tmp, full, overwrite: true);
+            if (backup && File.Exists(full))
+            {
+                try { File.Copy(full, full + ".bak", overwrite: true); }
+                catch { /* 备份失败不影响主流程 */ }
+            }
+
+            File.Move(tmp, full, overwrite: true);
+        }
+        catch
+        {
+            try { File.Delete(tmp); } catch { /* 清理失败忽略 */ }
+            throw;
+        }
     }
 }

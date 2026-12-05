@@ -190,9 +190,25 @@ public static class RecipeJsonSerializer
         if (n == null) return new IngredientSpec();
         if (n is JsonArray arr)  // 数组配料取第一个
             return ParseIng(arr.FirstOrDefault());
-        var s = n.GetValue<string>();
-        return IngredientSpec.Parse(s);
+        if (n is JsonObject obj)
+        {
+            // 原版数据包配料对象：{ "item": "minecraft:stick" } 或 { "tag": "minecraft:planks" }。
+            // 旧实现直接 GetValue<string>() 会抛 InvalidOperationException，导致整份配方解析失败。
+            var item = GetStr(obj, "item");
+            if (!string.IsNullOrEmpty(item)) return new IngredientSpec { Item = item };
+            var tag = GetStr(obj, "tag");
+            if (!string.IsNullOrEmpty(tag))
+                return new IngredientSpec { Tag = tag.StartsWith('#') ? tag : "#" + tag };
+            return new IngredientSpec();
+        }
+        try { return IngredientSpec.Parse(n.GetValue<string>()); }
+        catch { return new IngredientSpec(); }
     }
+
+    /// <summary>
+    /// 数据包配方目录名：1.21（数据包格式 48）起由 recipes 更名为 recipe，其余版本仍用 recipes。
+    /// </summary>
+    public static string FolderName(int dataPackFormat) => dataPackFormat >= 48 ? "recipe" : "recipes";
 
     /// <summary>批量导出到数据包目录结构 data/&lt;ns&gt;/recipe(s)/&lt;path&gt;.json（路径净化防穿越 + 重名自动编号）</summary>
     public static List<string> ExportToDatapack(IEnumerable<RecipeDefinition> recipes, string datapackRoot, string nameSpace, int packFormat = 15)
@@ -200,7 +216,7 @@ public static class RecipeJsonSerializer
         var written = new List<string>();
         // 命名空间作为目录名，净化非法字符
         nameSpace = SanitizeSegment(string.IsNullOrWhiteSpace(nameSpace) ? "mymod" : nameSpace);
-        var recipeDir = Path.Combine(datapackRoot, "data", nameSpace, "recipe");
+        var recipeDir = Path.Combine(datapackRoot, "data", nameSpace, FolderName(packFormat));
         Directory.CreateDirectory(recipeDir);
         var recipeDirFull = Path.GetFullPath(recipeDir);
         var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -229,7 +245,9 @@ public static class RecipeJsonSerializer
     private static string SanitizeSegment(string s)
     {
         var invalid = Path.GetInvalidFileNameChars();
-        return new string(s.Select(c => invalid.Contains(c) ? '_' : c).ToArray());
+        // 去首尾点：命名空间 ".." / "." 会把目录拼到数据包之外，且 MC 命名空间本身也不允许
+        var r = new string(s.Select(c => invalid.Contains(c) ? '_' : c).ToArray()).Trim('.', ' ');
+        return r.Length == 0 ? "mymod" : r;
     }
 
     /// <summary>净化相对路径：按 / 分段，剔除 . / .. 与非法字符，防止写出目标目录之外</summary>
